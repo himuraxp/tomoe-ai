@@ -16,18 +16,38 @@
       "additionalProperties": false,
       "properties": {
         "adapter": { "enum": ["fictive", "openai-compatible"] },
-        "model": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "model": {
+          "type": "string", "minLength": 1, "maxLength": 128,
+          "description": "Abstract model name on the adapter contract. The runtime model is provider.launch.model_id only."
+        },
         "base_url": { "type": "string", "format": "uri", "pattern": "^https://" },
         "launch": {
           "type": "object",
-          "required": ["provider_id", "model_id"],
+          "required": ["provider_id", "model_id", "runtime"],
           "additionalProperties": false,
+          "description": "Runtime identity. provider_id/model_id pins the session model; runtime describes the executable provider by environment references only. Required for openai-compatible profiles (an unpinned engine falls back silently to an ambient model). The fictive adapter never launches sessions.",
           "properties": {
             "provider_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 64 },
-            "model_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+            "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "runtime": {
+              "type": "object",
+              "required": ["npm", "base_url_env", "api_key_env"],
+              "additionalProperties": false,
+              "properties": {
+                "npm": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Driver package of the provider (e.g. @ai-sdk/openai-compatible). Without a driver the engine silently ignores the provider." },
+                "base_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64, "description": "Environment variable carrying the provider base URL (reference, never a value)." },
+                "api_key_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64, "description": "Environment variable carrying the provider API key (reference, never a value)." }
+              }
+            }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "adapter": { "const": "openai-compatible" } }, "required": ["adapter"] },
+          "then": { "required": ["launch"] }
+        }
+      ]
     },
     "workdir": { "type": "string", "absolutePath": true },
     "deliverables_dir": { "type": "string", "absolutePath": true },
