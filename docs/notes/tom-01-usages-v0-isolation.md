@@ -1,10 +1,10 @@
 # TOM-01 — Usages V0 et limites d'isolation d'OpenCode
 
-Statut : proposition soumise à revue. Version d'OpenCode observée : 2.5.1 (macOS).
+Statut : révisée après revue du tour 1 (verdict ITERATE). Version d'OpenCode observée : 2.5.1 (macOS, arm64). Annexe : [matrice de vérification T1–T7](tom-01-usages-v0-isolation-annexe.md).
 
-## 1. Trois usages génériques candidats
+Chaque affirmation porte un niveau de connaissance : **Observé** (vérifié sur OpenCode 2.5.1), **Documenté** (source officielle), **Exigé** (garantie à apporter par Tomoe), **Non vérifié** (hypothèse à confirmer).
 
-Chaque usage est décrit en termes neutres : entrée, résultat utile, outils indispensables, actions placées sous validation humaine. Le dossier du projet est la seule racine de lecture et d'écriture. Aucun usage ne suppose un compte, un connecteur ou un service externe.
+## 1. Usages génériques
 
 | # | Usage | Entrée | Résultat | Outils indispensables | Sous validation humaine |
 | --- | --- | --- | --- | --- | --- |
@@ -12,66 +12,67 @@ Chaque usage est décrit en termes neutres : entrée, résultat utile, outils in
 | U2 | Revue locale de changements | Diff de la branche courante | Constats hiérarchisés et propositions de correction | Lecture projet, `git diff` | Création de commit, ouverture de PR, tout push |
 | U3 | Préparation d'un livrable ciblé | Spécification courte (ticket) | Patch ou document déposé dans un chemin autorisé | Lecture + écriture limitées au projet, git | Push, publication, toute écriture hors périmètre |
 
-## 2. Parcours V0 retenu
+Le dossier du projet est la seule racine de lecture et d'écriture. Aucun usage ne suppose un compte, un connecteur ou un service externe.
 
-U2 (revue locale) : boucle la plus courte démontrable de bout en bout — profil vide, diff fictif, synthèse, dépôt explicite du brouillon dans un chemin autorisé. C'est le parcours décrit par le plan (TOM-05). U1 et U3 sont des variantes du même socle : lecture du projet plus écriture explicite d'un résultat.
+## 2. Parcours V0
 
-## 3. Cartographie d'exécution (OpenCode 2.5.1)
+U2 (revue locale) est l'unique parcours de référence de la V0. U1 et U3 restent des extensions potentielles du même socle : lecture du projet plus écriture explicite d'un résultat. Aucun besoin fonctionnel de MCP, de navigation web ou de plugin communautaire pour U2. La mémoire durable reste différée.
 
-| Flux | Destination observée | Hors projet ? |
-| --- | --- | --- |
-| État de session (messages, stockage) | `~/.local/share/opencode` (`opencode.db`, `storage/`, `tool-output/`) | Oui |
-| Identifiants fournisseurs | `~/.local/share/opencode/auth.json` | Oui |
-| Configuration, plugins, serveurs MCP | `~/.config/opencode` | Oui |
-| Pièces jointes et journaux | `~/.local/share/opencode/attachments`, `log/` | Oui |
-| Écritures dans le dossier projet | Aucune lors du test (voir preuve ci-dessous) | — |
-| Contexte transmis au fournisseur | L'intégralité du contexte de session, vers le fournisseur configuré au profil | n/a (réseau) |
+## 3. Politique restrictive V0
 
-Preuve empirique (2026-12-15) : projet fictif neuf (`git init`, un fichier de test), session `opencode run` complète exécutée de bout en bout. Aucun fichier créé ni modifié dans le projet ; `git status --porcelain` reste vide après la session. L'état de session atterrit uniquement sous `~/.local/share/opencode`.
+Toute capacité dont le confinement reste indémontré demeure désactivée.
 
-Mécanismes de confinement disponibles dans OpenCode :
+| Capacité | Politique V0 |
+| --- | --- |
+| Lecture du projet | Autorisée dans le périmètre défini |
+| Consultation du diff | Autorisée par un mécanisme contrôlé |
+| Shell général | Désactivé par défaut |
+| Écriture | Action explicite vers une destination autorisée |
+| Webfetch | Désactivé par défaut |
+| MCP | Désactivé par défaut |
+| Plugins tiers | Désactivés |
+| Partage public de session | Désactivé |
+| Fournisseur | Un adaptateur générique, configuré explicitement au profil |
 
-- Bloc `permission` de la configuration : `edit`, `bash` par motif, `webfetch` par domaine, `external_directory`.
-- Clé `share` (partage public d'une session) : désactivable, le réglage de référence observé est `disabled`.
-- Serveurs MCP et plugins : déclarés explicitement dans la configuration, jamais implicites.
+Le choix de cette politique s'appuie sur la matrice de vérification (annexe) : les règles fines d'écriture se contournent par le shell tant que celui-ci reste autorisé (T4), et la combinaison `edit` + `shell` en refus bloque l'écriture, y compris contre des tentatives de contournement par sous-agents ou automatisations (T4c). Le blocage des plugins par configuration projet (`plugins: ["-*"]`) est efficace (T5b).
 
-## 4. Limites observées
+## 4. Ce qu'OpenCode 2.5.1 ne fournit pas par défaut
 
-1. Pas de bac à sable système : outils, MCP et plugins s'exécutent avec les droits de l'utilisateur. Un confinement par motif de configuration n'est pas une garantie du noyau.
-2. Le contexte de session part intégralement au fournisseur configuré : le choix du fournisseur est une décision de confidentialité, pas seulement technique.
-3. Plugins et serveurs MCP échappent aux permissions de type shell : ce sont des codes locaux de confiance.
-4. Les contrôles CI de GitHub s'exécutent après le push : des protections doivent aussi agir avant l'envoi (contrôles locaux, revue humaine).
-5. La mémoire durable n'existe pas dans le socle : tout ajout (MCP, plugin) recrée le risque de fuite s'il n'est pas confiné, notamment s'il écrit dans un dépôt versionné.
+- Aucune isolation hors projet : lecture et écriture extérieures à la racine réussissent sans invite (T2, T3 ; conforme à la documentation sur les répertoires externes).
+- Les plugins de tout dossier `.opencode/plugins/` découvert sont chargés implicitement, y compris ceux du projet ouvert (T5 ; conforme à la documentation).
+- Le shell s'exécute avec l'autorité complète de l'utilisateur sur le système de fichiers, les processus et le réseau (documenté).
+- Le contexte de session est transmis au fournisseur de modèle configuré (documenté) ; le contenu exact transmis reste non vérifié.
+- Un fournisseur peut être configuré automatiquement depuis une variable d'environnement de clé présente dans le shell (T1, observé).
+- Aucun bac à sable système : le confinement par configuration n'est pas une garantie du noyau (documenté).
 
 ## 5. Mesures imposées pour Tomoe V0
 
-- Le profil est la source unique du fournisseur, du modèle et des références aux secrets ; jamais de secret dans les fichiers versionnés.
-- Permissions par défaut : lecture et écriture limitées à la racine du projet, `share: disabled`, `webfetch` sur liste d'autorisation, `bash` en demande explicite hors du projet.
+- Le profil est la source unique du fournisseur, du modèle et des références aux secrets ; jamais de secret dans les fichiers versionnés, et neutralisation explicite de l'héritage de variables d'environnement de clés (T1).
+- Permissions par défaut au format V2 (tableau de règles) : `edit` restreint au périmètre du projet, `shell` refusé par défaut, `external_directory` refusé, `webfetch` sur liste d'autorisation, `share` désactivé, `plugins` bloqués (`["-*"]`).
 - Serveurs MCP optionnels par profil, installés depuis un fichier de verrouillage local, sans résolution réseau à l'exécution.
-- Plugins provisionnés par la distribution uniquement, pas d'installation ad hoc.
 - Aucune écriture automatique dans le dépôt : tout livrable est une action explicite vers un chemin autorisé.
-- Contrôles pré-push locaux (contenu des commits, exemples) en complément de la CI.
+- Contrôles pré-push locaux (contenu des commits, exemples) en complément de la CI, qui s'exécute après le push.
 
 ## 6. Capacités à désactiver tant que non confinées
 
 - Partage public de session (`share`).
 - Serveur MCP non déclaré par le profil.
 - Navigateur piloté avec le profil utilisateur réel (authentifié).
-- Plugins communautaires non vérifiés.
+- Plugins tiers et communautaires, tant que leur blocage systématique n'est pas démontré sur toutes les surfaces de configuration.
 - Mémoire durable inter-projets.
 
-## 7. Provenance des dépendances envisagées
+## 7. Provenance des dépendances
 
-- OpenCode : binaire officiel, version épinglée par la distribution (2.5.1 à date).
-- Fournisseur de modèle : choisi au profil, clé fournie par l'environnement ou un gestionnaire de secrets.
+- OpenCode 2.5.1 : paquet npm officiel `@opencode/cli`, binaires embarqués par plateforme (Mach-O arm64 observé), projet source `sst/opencode`, licence MIT. Vérification d'intégrité (épinglage de version et empreinte contrôlée à la distribution) : exigé au TOM-07.
+- Fournisseur de modèle : un adaptateur générique, configuré explicitement au profil ; clé fournie par l'environnement ou un gestionnaire de secrets. La couverture multi-fournisseurs est reportée après la V0.
 - Serveurs MCP : paquets épinglés par fichier de verrouillage local, installés hors exécution.
 - Aucune autre dépendance d'exécution pour le socle V0.
 
 ## 8. Plateformes candidates
 
-macOS et Linux (chemins XDG, shell POSIX) en V0. Windows différé : chemins, shell et politique d'exécution différents ; repositionné après TOM-04.
+macOS et Linux (chemins XDG, shell POSIX) sous réserve des résultats de TOM-04. Windows différé : chemins, shell et politique d'exécution différents.
 
 ## 9. Champs ouverts pour la revue
 
-- Le choix d'OpenCode comme moteur est validé par le plan ; cette note ne le remet pas en cause.
-- Le contrat de profil (TOM-02) figera le test automatisé sur fournisseur fictif et la couverture multi-fournisseurs.
+- Le contrat de profil (TOM-02) figera le test automatisé sur fournisseur fictif derrière l'adaptateur générique ; un seul fournisseur opérationnel en V0.
+- L'inventaire exhaustif des destinations réseau d'une session reste non vérifié ; un contrôle par proxy local est envisageable dans TOM-06 si le besoin est confirmé.
