@@ -24,17 +24,20 @@ Toute capacité dont le confinement reste indémontré demeure désactivée.
 
 | Capacité | Politique V0 |
 | --- | --- |
-| Lecture du projet | Autorisée dans le périmètre défini |
-| Consultation du diff | Autorisée par un mécanisme contrôlé |
-| Shell général | Désactivé par défaut |
-| Écriture | Action explicite vers une destination autorisée |
-| Webfetch | Désactivé par défaut |
+| `edit` | Refusé par défaut ; écriture explicitement autorisée pour un livrable ciblé |
+| `shell` | Refusé par défaut |
+| `external_directory` | Refusé |
+| `webfetch` | Refusé par défaut |
 | MCP | Désactivé par défaut |
 | Plugins tiers | Désactivés |
-| Partage public de session | Désactivé |
+| `share` | Désactivé |
+| Lecture du projet | Autorisée dans le périmètre défini |
+| Consultation du diff | Autorisée par un mécanisme contrôlé |
 | Fournisseur | Un adaptateur générique, configuré explicitement au profil |
 
-Le choix de cette politique s'appuie sur la matrice de vérification (annexe) : les règles fines d'écriture se contournent par le shell tant que celui-ci reste autorisé (T4), et la combinaison `edit` + `shell` en refus bloque l'écriture, y compris contre des tentatives de contournement par sous-agents ou automatisations (T4c). Le blocage des plugins par configuration projet (`plugins: ["-*"]`) est efficace (T5b).
+La configuration du projet ouvert est considérée comme non fiable : la politique de sécurité est imposée par la distribution depuis un environnement qu'elle maîtrise, jamais par la configuration du dépôt ouvert. Les règles de plugins sont ordonnées et une déclaration ultérieure du projet peut réactiver un plugin ; deux plugins intégrés (`opencode.config.policy`, `opencode.provider.opencode`) ignorent toute désactivation. Toute capacité réactivable par le projet reste désactivée tant que cette propriété n'est pas garantie ; la démonstration du confinement appartient à TOM-04. Une liste d'autorisation réseau pourra être envisagée ultérieurement, lorsqu'un usage concret la justifiera.
+
+Le choix de cette politique s'appuie sur la matrice de vérification (annexe) : les règles fines d'écriture se contournent par le shell tant que celui-ci reste autorisé (T4), et la combinaison `edit` + `shell` en refus bloque l'écriture, y compris contre des tentatives de contournement par sous-agents ou automatisations (T4c). Le blocage des plugins par configuration projet (`plugins: ["-*"]`) bloque le plugin testé, mais ne constitue pas une frontière de confiance (T5b).
 
 ## 4. Ce qu'OpenCode 2.5.1 ne fournit pas par défaut
 
@@ -42,13 +45,13 @@ Le choix de cette politique s'appuie sur la matrice de vérification (annexe) : 
 - Les plugins de tout dossier `.opencode/plugins/` découvert sont chargés implicitement, y compris ceux du projet ouvert (T5 ; conforme à la documentation).
 - Le shell s'exécute avec l'autorité complète de l'utilisateur sur le système de fichiers, les processus et le réseau (documenté).
 - Le contexte de session est transmis au fournisseur de modèle configuré (documenté) ; le contenu exact transmis reste non vérifié.
-- Un fournisseur peut être configuré automatiquement depuis une variable d'environnement de clé présente dans le shell (T1, observé).
+- Un fournisseur peut être opérationnel sans aucune configuration fichier ; dans le test, une variable d'environnement de clé de fournisseur était présente dans le shell (T1, observé — la sélection du fournisseur n'est pas attribuée exclusivement à cette variable, aucun test différentiel n'a été effectué).
 - Aucun bac à sable système : le confinement par configuration n'est pas une garantie du noyau (documenté).
 
 ## 5. Mesures imposées pour Tomoe V0
 
 - Le profil est la source unique du fournisseur, du modèle et des références aux secrets ; jamais de secret dans les fichiers versionnés, et neutralisation explicite de l'héritage de variables d'environnement de clés (T1).
-- Permissions par défaut au format V2 (tableau de règles) : `edit` restreint au périmètre du projet, `shell` refusé par défaut, `external_directory` refusé, `webfetch` sur liste d'autorisation, `share` désactivé, `plugins` bloqués (`["-*"]`).
+- Permissions imposées par la distribution (jamais par le projet ouvert), au format V2 (tableau de règles) : `edit` refusé par défaut avec écriture explicitement autorisée pour le livrable, `shell` refusé, `external_directory` refusé, `webfetch` refusé, `share` désactivé, `plugins` bloqués (`["-*"]`).
 - Serveurs MCP optionnels par profil, installés depuis un fichier de verrouillage local, sans résolution réseau à l'exécution.
 - Aucune écriture automatique dans le dépôt : tout livrable est une action explicite vers un chemin autorisé.
 - Contrôles pré-push locaux (contenu des commits, exemples) en complément de la CI, qui s'exécute après le push.
@@ -58,7 +61,7 @@ Le choix de cette politique s'appuie sur la matrice de vérification (annexe) : 
 - Partage public de session (`share`).
 - Serveur MCP non déclaré par le profil.
 - Navigateur piloté avec le profil utilisateur réel (authentifié).
-- Plugins tiers et communautaires, tant que leur blocage systématique n'est pas démontré sur toutes les surfaces de configuration.
+- Plugins tiers et communautaires, tant que leur blocage systématique n'est pas démontré sur toutes les surfaces de configuration (les deux plugins intégrés de politique restent actifs par conception du socle).
 - Mémoire durable inter-projets.
 
 ## 7. Provenance des dépendances
