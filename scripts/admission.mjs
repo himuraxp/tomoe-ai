@@ -91,3 +91,23 @@ export function selectAuthEntries(authDocument, providerId) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   return { [providerId]: entry };
 }
+
+export function shouldImportStoredAuth(launch) {
+  return Boolean(launch?.provider_id) && !launch.runtime;
+}
+
+export function verifySessionRoots(sessionDir, roots) {
+  const sessionRoot = realpathSync(sessionDir);
+  const violations = [];
+  for (const [name, path] of Object.entries(roots)) {
+    if (!existsSync(path)) {
+      violations.push(`missing session root: ${name}`);
+      continue;
+    }
+    const real = realpathSync(path);
+    if (real !== join(sessionRoot, name)) {
+      violations.push(`${name} does not resolve to its place in the session directory (${real})`);
+    }
+  }
+  return violations;
+}

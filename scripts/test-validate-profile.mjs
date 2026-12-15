@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validateProfileDocument, checkSecretsResolved } from "../scripts/validate-profile.mjs";
-import { findWorkspaceViolations, selectAuthEntries } from "../scripts/admission.mjs";
+import { findWorkspaceViolations, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "../scripts/admission.mjs";
 import { createAdapter } from "../adapters/fictive/index.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -304,6 +304,31 @@ test("auth selection narrows to the pinned provider only", () => {
   assert.equal(selectAuthEntries(authDocument, "missing-provider"), null);
   assert.equal(selectAuthEntries(null, "tomoe-zen"), null);
   assert.equal(selectAuthEntries("not-an-object", "tomoe-zen"), null);
+});
+
+test("stored credentials are never imported for an environment-referenced provider", () => {
+  const runtimeLaunch = { provider_id: "tomoe-zen", model_id: "m1", runtime: { npm: "@ai-sdk/openai-compatible", base_url_env: "U", api_key_env: "K" } };
+  assert.equal(shouldImportStoredAuth(runtimeLaunch), false, "with runtime references even a pre-existing auth entry for this provider must not be imported");
+  assert.equal(shouldImportStoredAuth({ provider_id: "tomoe-zen", model_id: "m1" }), true, "a stored provider without runtime references imports its own entry");
+  assert.equal(shouldImportStoredAuth(undefined), false, "no launch, no stored credentials");
+  assert.equal(shouldImportStoredAuth({ model_id: "m1" }), false, "no provider_id, no stored credentials");
+});
+
+test("session roots are verified physically before use", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "tomoe-roots-"));
+  try {
+    mkdirSync(join(sessionDir, "control"), { recursive: true });
+    mkdirSync(join(sessionDir, "workspace"), { recursive: true });
+    mkdirSync(join(sessionDir, "output"), { recursive: true });
+    assert.deepEqual(verifySessionRoots(sessionDir, { control: join(sessionDir, "control"), workspace: join(sessionDir, "workspace"), output: join(sessionDir, "output") }), [], "in-place roots must pass");
+    const stranger = mkdtempSync(join(tmpdir(), "tomoe-stranger-"));
+    rmSync(join(sessionDir, "output"), { recursive: true, force: true });
+    symlinkSync(stranger, join(sessionDir, "output"));
+    const violations = verifySessionRoots(sessionDir, { control: join(sessionDir, "control"), workspace: join(sessionDir, "workspace"), output: join(sessionDir, "output") });
+    assert.ok(violations.some((v) => v.startsWith("output")), "a redirected root must be refused at launch");
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
 });
 
 test("workspace admission re-check refuses links, control files and runtime configs", () => {

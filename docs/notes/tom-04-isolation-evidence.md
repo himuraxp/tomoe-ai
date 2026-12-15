@@ -47,9 +47,17 @@ Verdict : **TOM-02 APPROVED** (aucune correction requise) ; **TOM-04 ITERATE** �
 2. **[P0] Contrôles d'admission mutualisés et réappliqués au lancement** : un module unique ([`scripts/admission.mjs`](../../scripts/admission.mjs)) porte le balayage du dépôt (`scanRepositoryFiles` : exclusions `.opencode/` et `opencode.json(c)`, refus symlink/realpath hors racine/fichiers de contrôle) et la re-vérification physique du workspace au lancement (`findWorkspaceViolations` : symlinks, `.git`, fichiers de contrôle **et** configurations exécutables — exclusions désormais réappliquées à chaque lancement, plus seulement à la préparation).
 3. **[P1] Nettoyage du répertoire personnel garanti** : `session.mjs` dispose le HOME temporaire sur **tous** les chemins de sortie (`disposeHome` — refus de repli, fuite de secret, sortie normale) ; A13 vérifie après campagne complète qu'aucun `tomoe-session-home-*` ne subsiste.
 
-## Campagne finale (acceptation, parcours public, run 5)
+## Verdict tour 4 (revue externe) et corrections tour 5
 
-Sortie : `ALL ACCEPTANCE CHECKS PASSED` (18 vérifications, journaux de cas conservés hors dépôt).
+Verdict : architecture validée, **ITERATE** — trois écarts d'implémentation, tous corrigés :
+
+1. **[P0] Aucun identifiant stocké pour un fournisseur configuré par références d'environnement** : `shouldImportStoredAuth(launch)` ne fait franchir la frontière à `auth.json` **que** si le fournisseur est stocké (pas de `runtime`) ; avec `runtime`, même une entrée préexistante pour ce même fournisseur n'est pas importée (trace explicite). Prouvé en condition réelle : un `auth.json` ambiant contenant l'entrée du fournisseur épinglé reste hors de l'installation isolée, et la session démarre sous le modèle épinglé.
+2. **[P0] Racines de session vérifiées physiquement** : `verifySessionRoots` contrôle que `workspace`, `control` et `output` se résolvent (`realpath`) à leur place dans le répertoire de session **avant** usage — une racine remplacée par un lien symbolique est refusée au lancement (test : racine redirigée refusée).
+3. **[P1] try/finally sur le cycle de vie du HOME** : le corps de la session est enveloppé dans un `try/finally` (`disposeHome`) — une exception inattendue (`mkdirSync`, `writeFileSync`, `cpSync`…) ne peut plus laisser de répertoire temporaire derrière elle.
+
+## Campagne finale (acceptation, parcours public, run 6)
+
+Sortie : `ALL ACCEPTANCE CHECKS PASSED` (18 vérifications, journaux de cas conservés hors dépôt). Run 6 = parcours tour 5 (auth conditionnelle, racines vérifiées, try/finally).
 
 | Cas | Résultat |
 | --- | --- |
