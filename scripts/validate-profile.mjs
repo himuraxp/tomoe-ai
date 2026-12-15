@@ -75,11 +75,22 @@ function validateProfile(profile, errors) {
     checkString(profile.provider, "model", { maxLength: 128 }, errors);
     checkString(profile.provider, "base_url", { pattern: /^https:\/\// }, errors);
     if (isObj(profile.provider.launch)) {
-      rejectUnknownFields(profile.provider.launch, { provider_id: true, model_id: true }, "provider.launch.", errors);
+      rejectUnknownFields(profile.provider.launch, { provider_id: true, model_id: true, runtime: true }, "provider.launch.", errors);
       checkString(profile.provider.launch, "provider_id", { maxLength: 64, pattern: /^[a-z0-9][a-z0-9-]*$/ }, errors);
       checkString(profile.provider.launch, "model_id", { maxLength: 128 }, errors);
+      if (isObj(profile.provider.launch.runtime)) {
+        const runtime = profile.provider.launch.runtime;
+        rejectUnknownFields(runtime, { npm: true, base_url_env: true, api_key_env: true }, "provider.launch.runtime.", errors);
+        checkString(runtime, "npm", { maxLength: 128 }, errors);
+        checkString(runtime, "base_url_env", { maxLength: 64, pattern: /^[A-Z][A-Z0-9_]*$/ }, errors);
+        checkString(runtime, "api_key_env", { maxLength: 64, pattern: /^[A-Z][A-Z0-9_]*$/ }, errors);
+      } else {
+        errors.add("provider.launch.runtime", "is required: the engine silently ignores an undeclared provider, so the runtime driver and its environment references must be pinned");
+      }
     } else if (profile.provider.launch !== undefined) {
       errors.add("provider.launch", "must be an object");
+    } else if (profile.provider.adapter === "openai-compatible") {
+      errors.add("provider.launch", "is required for the openai-compatible adapter (pins the session model: provider_id/model_id/runtime)");
     }
   } else if (profile.provider !== undefined) {
     errors.add("provider", "must be an object");
@@ -144,14 +155,25 @@ export function checkSecretsResolved(profile, env = process.env) {
   return missing;
 }
 
-export function assertNoSecretValue(profile, text) {
-  if (!isObj(profile.secrets)) return;
+export function assertNoSecretValue(profile, text, env = process.env, extraRefs = []) {
+  const values = [];
+  if (!isObj(profile.secrets)) return values;
+  const refs = new Set(extraRefs);
   for (const secret of Object.values(profile.secrets)) {
     if (!isObj(secret)) continue;
-    if (typeof secret.value === "string" && text.includes(secret.value)) {
-      throw new Error("a secret value leaked into generated output");
+    if (typeof secret.value === "string") values.push(secret.value);
+    if (secret.source === "env" && typeof secret.ref === "string") refs.add(secret.ref);
+  }
+  for (const ref of refs) {
+    const resolved = env[ref];
+    if (typeof resolved === "string" && resolved.length >= 8) values.push(resolved);
+  }
+  for (const value of values) {
+    if (value && text.includes(value)) {
+      throw new Error("a resolved secret value leaked into generated output");
     }
   }
+  return values;
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
@@ -178,7 +200,7 @@ if (isMain) {
 
   if (result.valid && checkSecrets) {
     for (const missing of checkSecretsResolved(profile)) {
-      console.error(`${profile.name}: secret for ${missing.key} is not resolved (missing environment variable ${missing.ref})`);
+      console.error(`${profilePath}: secret for ${missing.key} is not resolved (missing environment variable ${missing.ref})`);
       result.valid = false;
     }
   }

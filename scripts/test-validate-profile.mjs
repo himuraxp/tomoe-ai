@@ -172,9 +172,12 @@ test("generated config contains no secret value", () => {
   }
 });
 
-test("openai-compatible profile without launch is refused by the generator", () => {
+test("openai-compatible profile without launch is refused by the validator and the generator", () => {
   const profile = load("profile-alpha.json");
   profile.provider = { adapter: "openai-compatible", model: "m", base_url: "https://api.example.invalid/v1" };
+  const validated = validateProfileDocument(profile);
+  assert.equal(validated.valid, false);
+  assert.ok(validated.errors.some((e) => e.includes("provider.launch")), validated.errors.join("; "));
   const dir = mkdtempSync(join(tmpdir(), "tomoe-nolaunch-"));
   try {
     const profilePath = join(dir, "no-launch.json");
@@ -192,14 +195,58 @@ test("openai-compatible profile without launch is refused by the generator", () 
   }
 });
 
+test("valid profile with missing secret does not disclose its name (--check-secrets)", () => {
+  const marker = "sk-name-marker-confidential-271828";
+  const profile = load("profile-alpha.json");
+  profile.name = marker;
+  const dir = mkdtempSync(join(tmpdir(), "tomoe-missing-"));
+  try {
+    const profilePath = join(dir, "missing-secret.json");
+    writeFileSync(profilePath, JSON.stringify(profile, null, 2));
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [join(root, "scripts", "validate-profile.mjs"), profilePath, "--check-secrets"], { stdio: "pipe", env: { TOMOE_FICTIVE_API_KEY_ABSENT: "1" } });
+    } catch (error) {
+      failed = true;
+      const stderr = String(error.stderr ?? "");
+      assert.ok(stderr.includes("TOMOE_FICTIVE_API_KEY"), stderr);
+      assert.ok(!stderr.includes(marker), "check-secrets echoed the profile name");
+    }
+    assert.equal(failed, true, "a valid profile with an unresolved secret must fail");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolved secret values never appear in the generated config", () => {
+  const resolvedValue = "tomoe-resolved-secret-9876543210";
+  const env = { ...process.env, TOMOE_FICTIVE_API_KEY: resolvedValue };
+  const outDir = mkdtempSync(join(tmpdir(), "tomoe-gen-"));
+  try {
+    execFileSync(process.execPath, [join(root, "scripts", "generate-config.mjs"), profiles("profile-alpha.json"), "--out", outDir], { env });
+    const generated = readFileSync(join(outDir, "opencode.json"), "utf8");
+    assert.ok(!generated.includes(resolvedValue), "resolved secret value leaked into the config");
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test("generated config pins the model from provider.launch", () => {
-  const env = { ...process.env, TOMOE_GAMMA_KEY: "fake" };
+  const env = { ...process.env, TOMOE_GAMMA_KEY: "fake", TOMOE_EXAMPLE_BASE_URL: "https://gw.example/api", TOMOE_EXAMPLE_KEY: "fake-key-value-12345678" };
   const outDir = mkdtempSync(join(tmpdir(), "tomoe-gen-"));
   try {
     execFileSync(process.execPath, [join(root, "scripts", "generate-config.mjs"), profiles("profile-gamma.json"), "--out", outDir], { env });
-    const parsed = JSON.parse(readFileSync(join(outDir, "opencode.json"), "utf8"));
+    const generated = readFileSync(join(outDir, "opencode.json"), "utf8");
+    const parsed = JSON.parse(generated);
     assert.equal(parsed.model, "example/example-model-2");
     assert.ok(!JSON.stringify(parsed).includes("api.example.invalid"), "the abstraction base_url must not leak into the runtime config");
+    const runtime = parsed.provider?.example;
+    assert.ok(runtime, "the runtime provider must be declared");
+    assert.equal(runtime.npm, "@ai-sdk/openai-compatible");
+    assert.equal(runtime.options.baseURL, "{env:TOMOE_EXAMPLE_BASE_URL}");
+    assert.equal(runtime.options.apiKey, "{env:TOMOE_EXAMPLE_KEY}");
+    assert.ok(!generated.includes("https://gw.example/api"), "the resolved base URL value must not appear in the config");
+    assert.ok(!generated.includes("fake-key-value-12345678"), "the resolved API key value must not appear in the config");
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

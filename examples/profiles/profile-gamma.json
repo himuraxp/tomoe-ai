@@ -8,7 +8,12 @@
     "base_url": "https://api.example.invalid/v1",
     "launch": {
       "provider_id": "example",
-      "model_id": "example-model-2"
+      "model_id": "example-model-2",
+      "runtime": {
+        "npm": "@ai-sdk/openai-compatible",
+        "base_url_env": "TOMOE_EXAMPLE_BASE_URL",
+        "api_key_env": "TOMOE_EXAMPLE_KEY"
+      }
     }
   },
   "workdir": "/tmp/tomoe-gamma",
