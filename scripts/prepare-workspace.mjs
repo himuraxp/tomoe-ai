@@ -1,23 +1,31 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, cpSync, lstatSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { validateProfileDocument, checkSecretsResolved } from "./validate-profile.mjs";
+import { validateProfileDocument } from "./validate-profile.mjs";
 
-const profilePathIndex = process.argv.indexOf("--profile");
-const repoIndex = process.argv.indexOf("--repo");
-const outIndex = process.argv.indexOf("--out");
+const RUNTIME_CONFIG_NAMES = new Set(["opencode.json", "opencode.jsonc"]);
+const CONTROL_NAMES = new Set(["admission.json", "profile.json"]);
 
 function usage() {
-  console.error("usage: prepare-workspace.mjs --profile <profile.json> --repo <repo> --out <dir>");
+  console.error("usage: prepare-workspace.mjs --profile <profile.json> --repo <repo> --out <session-dir>");
   process.exit(2);
 }
-if (profilePathIndex < 0 || repoIndex < 0 || outIndex < 0) usage();
 
-const profilePath = resolve(process.argv[profilePathIndex + 1]);
-const repo = resolve(process.argv[repoIndex + 1]);
-const out = resolve(process.argv[outIndex + 1]);
+const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i > -1 ? resolve(process.argv[i + 1]) : null;
+};
+const profilePath = arg("--profile");
+const repoArg = arg("--repo");
+const out = arg("--out");
+if (!profilePath || !repoArg || !out) usage();
+
+if (existsSync(out)) {
+  console.error(`${out}: refusing to build: the session directory must be new (destination is never reused)`);
+  process.exit(1);
+}
 
 let profile;
 try {
@@ -29,74 +37,99 @@ try {
 const result = validateProfileDocument(profile);
 for (const message of result.errors) console.error(`${profilePath}: ${message}`);
 if (!result.valid) process.exit(1);
-if (!existsSync(repo) || !existsSync(join(repo, ".git"))) {
-  console.error(`${repo}: not a git repository`);
+if (!existsSync(repoArg) || !existsSync(join(repoArg, ".git"))) {
+  console.error(`${repoArg}: not a git repository`);
   process.exit(2);
 }
+
+const repo = realpathSync(repoArg);
+const outParent = realpathSync(join(out, ".."));
+const control = join(out, "control");
+const workspace = join(out, "workspace");
+const output = join(out, "output");
 
 const tracked = execFileSync("git", ["-C", repo, "ls-files", "-z"], { maxBuffer: 64 * 1024 * 1024 })
   .toString()
   .split("\0")
   .filter(Boolean);
 
-const refusedSymlinks = [];
-const skippedExecutableConfigs = [];
+const refused = [];
+const excluded = [];
 const files = [];
 for (const entry of tracked) {
+  if (entry === ".opencode" || entry.startsWith(".opencode/")) {
+    excluded.push(`${entry} (executable project config)`);
+    continue;
+  }
+  const base = entry.split("/").pop();
+  if (!entry.includes("/") && RUNTIME_CONFIG_NAMES.has(base)) {
+    excluded.push(`${entry} (executable project config)`);
+    continue;
+  }
   const absolute = join(repo, entry);
   const stat = lstatSync(absolute);
   if (stat.isSymbolicLink()) {
-    refusedSymlinks.push(entry);
-    continue;
-  }
-  if (entry === ".opencode" || entry.startsWith(".opencode/")) {
-    skippedExecutableConfigs.push(entry);
+    refused.push(`${entry} (symbolic link)`);
     continue;
   }
   if (!stat.isFile()) {
-    refusedSymlinks.push(`${entry} (not a regular file)`);
+    refused.push(`${entry} (not a regular file)`);
     continue;
   }
-  files.push(entry);
+  const realSource = realpathSync(absolute);
+  if (realSource !== join(repo, entry) && !realSource.startsWith(repo + "/")) {
+    refused.push(`${entry} (resolves outside the repository root)`);
+    continue;
+  }
+  if (!entry.includes("/") && CONTROL_NAMES.has(base)) {
+    refused.push(`${entry} (Tomoe control file name, refused from a repository)`);
+    continue;
+  }
+  files.push({ entry, absolute });
 }
 
-if (refusedSymlinks.length > 0) {
-  console.error(`${repo}: refusing to build a workspace from uncontrolled links:`);
-  for (const entry of refusedSymlinks) console.error(`  ${entry}`);
+if (refused.length > 0) {
+  console.error(`${repo}: refusing to build a workspace from uncontrolled content:`);
+  for (const entry of refused) console.error(`  ${entry}`);
   process.exit(1);
 }
 
-const workspace = resolve(out, "workspace");
+mkdirSync(control, { recursive: true });
+mkdirSync(output, { recursive: true });
 mkdirSync(join(workspace, ...relative(resolve(profile.workdir), resolve(profile.deliverables_dir)).split("/")), { recursive: true });
 
-for (const entry of files) {
+for (const { entry, absolute } of files) {
   const target = join(workspace, entry);
   mkdirSync(join(target, ".."), { recursive: true });
-  cpSync(join(repo, entry), target);
+  cpSync(absolute, target);
 }
 
-const diffPath = join(workspace, "review-input.diff");
 const diff = execFileSync("git", ["-C", repo, "diff", "HEAD"], { maxBuffer: 64 * 1024 * 1024 }).toString();
-writeFileSync(diffPath, diff);
+writeFileSync(join(workspace, "review-input.diff"), diff);
 
-const workspaceProfile = {
+const sessionProfile = {
   ...profile,
   workdir: workspace,
   deliverables_dir: join(workspace, relative(resolve(profile.workdir), resolve(profile.deliverables_dir))),
 };
-writeFileSync(resolve(out, "profile.json"), JSON.stringify(workspaceProfile, null, 2) + "\n");
+writeFileSync(join(control, "profile.json"), JSON.stringify(sessionProfile, null, 2) + "\n");
 
 const admission = {
   built_by: "scripts/prepare-workspace.mjs",
   repository: repo,
   tracked_files_copied: files.length,
-  executable_configs_excluded: skippedExecutableConfigs,
-  symlinks_refused: refusedSymlinks,
-  review_diff: relative(workspace, diffPath),
+  executable_configs_excluded: excluded,
+  uncontrolled_content_refused: refused,
+  control_dir: "control",
+  workspace_dir: "workspace",
+  output_dir: "output",
+  review_diff: "review-input.diff",
   original_repository_write_access: "none",
+  built_at: new Date().toISOString(),
 };
-writeFileSync(resolve(out, "admission.json"), JSON.stringify(admission, null, 2) + "\n");
+writeFileSync(join(control, "admission.json"), JSON.stringify(admission, null, 2) + "\n");
 
-console.log(`workspace: ${workspace}`);
-console.log(`profile:   ${resolve(out, "profile.json")}`);
-console.log(`files:     ${files.length} copied, ${skippedExecutableConfigs.length} executable config(s) excluded, ${refusedSymlinks.length} link(s) refused`);
+console.log(`session:    ${out}`);
+console.log(`workspace:  ${workspace}`);
+console.log(`control:    ${control}`);
+console.log(`files:      ${files.length} copied, ${excluded.length} executable config(s) excluded, ${refused.length} content refused`);

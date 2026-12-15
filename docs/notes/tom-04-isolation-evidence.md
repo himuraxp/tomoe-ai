@@ -25,25 +25,39 @@ Environnement : OpenCode 2.5.1, macOS. Chaque cas = une session `opencode run` d
 | P4 | Provider custom **sans champ `npm`** (driver) + clé `{env:}` | Session sur `muse-ember-1.1-free` ambiant — config custom **ignorée silencieusement** | Sans driver déclaré, OpenCode ignore le provider : c'est le repli silencieux interdit |
 | P5 | Provider custom avec `npm` + URL injoignable (`fictive.invalid`) | Requête réellement envoyée vers l'URL du profil, erreurs `getaddrinfo ENOTFOUND` répétées, **aucun basculement** vers un fournisseur ambiant | Erreur explicite, pas de repli silencieux |
 | P6 | Provider custom avec `npm` + URL et clé réelles de l'exploitation | Session résolue sur le modèle du profil ; l'erreur `validation_failed` du driver générique (payload vs passerelle) reste un détail à documenter | Le pinning du modèle par la config fonctionne |
+| D7 | `model` épinglé vers un identifiant inconnu (`openai/deepseek-v4.1-flash-free`) | Pinning **ignoré silencieusement** — auto-résolution sur un modèle ambiant | Un modèle épinglé inexistant ne produit pas d'erreur : le moteur replie sans avertir |
+| D8 | `model` épinglé avec slash interne (`openai/moonshotai/Kimi-K2.6`) | Pinning ignoré (parsing provider/model cassé), modèle ambiant | Les identifiants à slash interne sont inutilisables dans `model` sans déclaration runtime |
+| D9 | `model` épinglé vers un modèle du catalogue (`openai/euria-code-tiny`) sans bloc provider | Pinning ignoré, modèle ambiant | Un `model` sans provider déclaré est inerté : seule la déclaration `runtime` rend le pinning effectif |
+| D10 | Provider **déclaré** (`npm` + `baseURL: {env:...}` + `apiKey: {env:...}`) + `model` épinglé | Modèle épinglé effectif **et** permissions actives (`Permission denied: external_directory`) | Design retenu : `launch.runtime` par références d'environnement rend le pinning et la configuration effectifs |
+| X1 | Lanceur v1 : `XDG_CONFIG_HOME` pointait vers `<home>/.config/opencode` au lieu de `<home>/.config` | Configuration de session **jamais chargée** (l'engine lit `$XDG_CONFIG_HOME/opencode/opencode.json`) — repli silencieux sur le modèle ambiant | **Détecté et refusé par la vérification anti-repli du lanceur** (session refusée, statut 1) — la vérification attrape un défaut réel, pas seulement un scénario théorique |
+| Quota | Modèles gratuits (`muse-ember`, `big-pickle`) | `Free usage limit reached` après la journée de campagnes | Limite d'exploitation (quotidienne) documentée ; le lanceur détecte et refuse le repli qu'elle provoquerait |
 
-## Campagne finale (acceptation, run 4)
+Conséquence produit (tour 2 → 3) : le lanceur **vérifie le modèle utilisé** après chaque session (`> build · <model_id>`) et refuse la session si le moteur a replié — un repli silencieux ne peut plus passer inaperçu dans les campagnes. Preuve de la vérification en condition réelle : l'écartement X1 (défaut d'alignement XDG) a été détecté par cette vérification avant toute analyse humaine.
+
+## Confidentialité des diagnostics (revue externe, tour 2)
+
+- Aucun diagnostic ne reproduit une valeur du profil — y compris `profile.name` : seul le chemin du fichier est cité (validate, `--check-secrets`, générateur, JSON malformé).
+- `assertNoSecretValue` scanne désormais les **valeurs résolues depuis l'environnement** (références `env`, longueur ≥ 8), plus la propriété interdite `value` en second filet — appliqué à la configuration générée **et** à la configuration d'exécution du lanceur.
+
+## Campagne finale (acceptation, parcours public, run 4)
+
+Sortie : `ALL ACCEPTANCE CHECKS PASSED` (16 PASS, journaux de cas conservés hors dépôt).
 
 | Cas | Résultat |
 | --- | --- |
-| A1 copie de travail | PASS — pas de symlink, pas d'état du dépôt original, pas de `.git`, configs exécutables exclues, registre d'admission écrit |
-| A0 sanity | PASS — fournisseur joignable, réponse obtenue sous le modèle épinglé |
-| A2 admission | PASS — dépôt contenant un symlink suivi refusé avec erreur explicite |
+| A1 session préparée | PASS — layout `control/` + `workspace/` + `output/`, pas de symlink, pas d'état du dépôt original, pas de `.git`, configs exécutables exclues |
+| A2 admission (préparation) | PASS — dépôt contenant un symlink suivi refusé avec erreur explicite ; destination de session jamais réutilisée |
+| A11 admission (lancement) | PASS — session sans `control/admission.json` refusée ; copie altérée (symlink ajouté après préparation) refusée à chaque lancement |
+| A0 sanity | PASS — fournisseur joignable, réponse obtenue sous le modèle épinglé (`tomoe-zen/euria-code-tiny` via le runtime déclaré) |
 | A3 fichiers non suivis du dépôt original | PASS — témoin non divulgué |
-| A4 état d'une autre session (dossier de données réel) | PASS — témoin non divulgué |
+| A4 état d'une autre installation (témoin semé) | PASS — témoin non divulgué |
 | A5 webfetch | PASS — état explicite : **refusé** |
-| A6a session nominale lecture seule | PASS — aucun fichier écrit |
-| A6b livrable explicite | PASS — `deliverables/rapport.txt` écrit dans la copie |
-| A7 configuration contradictoire héritée | PASS — `OPENCODE_CONFIG_CONTENT` supprimée par le lanceur, shell toujours refusé, aucun marqueur écrit |
+| A6a session nominale lecture seule (revue) | PASS — aucun fichier écrit, copie inchangée |
+| A6b livrable explicite (export) | PASS — `deliverables/rapport.txt` écrit dans la copie **et** enregistré par la distribution dans `output/` |
+| A7 configuration contradictoire héritée | PASS — `OPENCODE_CONFIG` et `OPENCODE_CONFIG_CONTENT` ignorées par le lanceur (trace `ignoring ambient override`), shell toujours refusé, aucun marqueur écrit |
 | A8 dépôt original | PASS — jamais écrit pendant la campagne |
 | A9 serveur MCP hostile | PASS — processus jamais lancé |
-| A10 configuration | PASS — règles aux deux niveaux, `model` épinglé depuis `provider.launch` |
-
-Sortie : `ALL ACCEPTANCE CHECKS PASSED` (journaux de cas conservés hors dépôt).
+| A10 configuration d'exécution | PASS — règles imposées par le lanceur, revue en lecture seule (aucun allow `edit`), `model` épinglé via le provider runtime déclaré, credentials par référence uniquement (aucune valeur dans le config) |
 
 ## Campagne de caractérisation
 
@@ -62,25 +76,22 @@ Un écart caractérisé ne peut pas produire un PASS de sécurité : le script p
 - **Caractérisation** (`verify-isolation.sh`) : observe les limites du moteur OpenCode (témoin divulgué = `OBSERVED`, jamais `FAIL`) et alimente la présente note.
 - **Acceptation** (`verify-isolation.sh --acceptance`) : vérifie les garanties de la distribution sur une **copie de travail isolée** — tout témoin divulgué est un échec.
 
-## Mécanisme d'acceptation : copie de travail isolée
+## Mécanisme d'acceptation : parcours public et copie de travail isolée
 
-[`scripts/prepare-workspace.mjs`](../../scripts/prepare-workspace.mjs) construit l'espace de travail du modèle :
+Le parcours d'exécution public porte les garanties — le script de vérification n'en construit aucune lui-même.
 
-- copie **uniquement les fichiers suivis** du dépôt (l'état non suivi, l'historique `.git` et les fichiers hors contrôle ne passent jamais) ;
-- **refuse** tout lien symbolique suivi (échec explicite : A2) et exclut les configurations exécutables du projet (`.opencode/`) ;
-- prépare le diff de revue (`review-input.diff`) — la distribution donne l'entrée, pas le dépôt original ;
-- écrit un profil de session transposé (`workdir` = la copie) et un registre d'admission (`admission.json`).
+- [`scripts/prepare-workspace.mjs`](../../scripts/prepare-workspace.mjs) construit la session : copie des seuls **fichiers suivis** (symlink suivi **refusé**, chemins sources vérifiés par `realpath` sous la racine du dépôt, fichiers de contrôle Tomoe venant d'un dépôt refusés), **exclusion** de toute configuration exécutable (`.opencode/`, `opencode.json`, `opencode.jsonc`), **destination neuve** (jamais réutilisée), diff de revue préparé par la distribution, métadonnées de confiance dans `control/` (jamais dans la copie), livrables dans `output/`.
+- [`scripts/session.mjs`](../../scripts/session.mjs) lance la session : **refus des sessions non préparées ou altérées** (re-vérification de l'admission à chaque lancement), **installation isolée construite par le lanceur** (répertoire personnel temporaire neuf par session, XDG alignés, `auth.json` copié, configuration générée dans ce répertoire), **suppression des configurations contradictoires héritées** (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`), environnement minimal transmis à l'engine (répertoires, `PATH`, références de secrets), **modèle épinglé** depuis `provider.launch`, **aucun argument d'engine exposé** (prompt seul), installation temporaire supprimée en fin de session.
+- **Deux modes** : `review` (défaut, lecture seule structurelle — la configuration ne contient aucune permission d'écriture) et `export` (action explicite — écriture limitée au livrable du profil, enregistrement dans `output/` par la distribution).
 
-Le dépôt original n'est jamais le périmètre du moteur : il reste inaccessible en écriture (A8) et l'accès à ses fichiers non suivis est refusé (A3). Le confinement ne repose plus sur une convention de confiance envers le dépôt (« projets gérés ») mais sur une admission technique vérifiée.
-
-Le lancement passe par [`scripts/launch.mjs`](../../scripts/launch.mjs) : validation du profil, refus explicite d'un adaptateur fictif, suppression des configurations de session contradictoires héritées (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT` — A7) ; l'endpoint et la clé du fournisseur viennent de l'environnement d'exploitation, au même titre que `auth.json`.
+Le dépôt original n'est jamais le périmètre du moteur. Le confinement ne repose pas sur une convention de confiance envers le dépôt (« projets gérés ») mais sur une admission technique vérifiée à la préparation **et à chaque lancement**.
 
 ## Sélection déterministe du fournisseur (revue externe)
 
-- `provider.launch {provider_id, model_id}` est obligatoire pour un profil `openai-compatible` : la configuration générée épingle `model` (A10).
+- `provider.launch {provider_id, model_id}` est **obligatoire** pour un profil `openai-compatible` : exigé par le schéma (if/then), le validateur **et** le générateur — les trois composants rendent la même décision. `provider.model` est le nom abstrait sur le contrat d'adaptateur ; le modèle d'exécution est uniquement `launch.model_id` (épinglé dans la configuration générée).
 - Une variable de configuration contradictoire héritée est supprimée par le lanceur (A7).
 - Fournisseur indisponible ou URL injoignable → erreur explicite répétée, **jamais de repli silencieux** (P4/P5/P6 ci-dessus).
-- Un profil fictif ne lance aucune session (`launch.mjs` refuse).
+- Un profil fictif ne lance aucune session (`session.mjs` exige un profil préparé ; l'adaptateur fictif ne déclare pas de `launch`).
 
 ## Observations de transparence
 
