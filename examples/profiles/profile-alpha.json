@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0.0",
+  "name": "profile-alpha",
+  "language": "en",
+  "provider": {
+    "adapter": "fictive",
+    "model": "fictive-model-1",
+    "base_url": "https://fictive.example/api"
+  },
+  "workdir": "/tmp/tomoe-alpha",
+  "deliverables_dir": "/tmp/tomoe-alpha/deliverables",
+  "capabilities": {
+    "filesystem_read": "project",
+    "filesystem_write": "explicit",
+    "shell": "deny",
+    "network": "provider-only",
+    "mcp": "off",
+    "plugins": "off",
+    "share": "off"
+  },
+  "secrets": {
+    "api_key": { "source": "env", "ref": "TOMOE_FICTIVE_API_KEY" }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "name": "invalid-unknown-field",
+  "language": "en",
+  "provider": {
+    "adapter": "fictive",
+    "model": "fictive-model-1",
+    "base_url": "https://fictive.example/api"
+  },
+  "workdir": "/tmp/tomoe-invalid-1",
+  "deliverables_dir": "/tmp/tomoe-invalid-1/deliverables",
+  "capabilities": {
+    "filesystem_read": "project",
+    "filesystem_write": "explicit",
+    "shell": "deny",
+    "network": "provider-only",
+    "mcp": "off",
+    "plugins": "off",
+    "share": "off"
+  },
+  "secrets": {
+    "api_key": { "source": "env", "ref": "TOMOE_INVALID_1_KEY" }
+  },
+  "extra_field": "must be rejected"
+}

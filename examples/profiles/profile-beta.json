@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "name": "profile-beta",
+  "language": "fr",
+  "provider": {
+    "adapter": "openai-compatible",
+    "model": "beta-model-7",
+    "base_url": "https://beta.example:8443/v1"
+  },
+  "workdir": "/tmp/tomoe-beta",
+  "deliverables_dir": "/tmp/tomoe-beta/out/deliverables",
+  "capabilities": {
+    "filesystem_read": "project",
+    "filesystem_write": "explicit",
+    "shell": "deny",
+    "network": "provider-only",
+    "mcp": "off",
+    "plugins": "off",
+    "share": "off"
+  },
+  "secrets": {
+    "api_key": { "source": "keyring", "ref": "TOMOE_BETA_KEY" },
+    "registry_token": { "source": "env", "ref": "TOMOE_BETA_REGISTRY_TOKEN" }
+  }
+}
