@@ -17,7 +17,16 @@
       "properties": {
         "adapter": { "enum": ["fictive", "openai-compatible"] },
         "model": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "base_url": { "type": "string", "format": "uri", "pattern": "^https://" }
+        "base_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "launch": {
+          "type": "object",
+          "required": ["provider_id", "model_id"],
+          "additionalProperties": false,
+          "properties": {
+            "provider_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 64 },
+            "model_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        }
       }
     },
     "workdir": { "type": "string", "absolutePath": true },

@@ -9,9 +9,9 @@ Le profil décrit une installation Tomoe : identité, fournisseur de modèle, do
 | `schema_version` | Version du contrat, fixée à `1.0.0` en V0 |
 | `name` | Identifiant local du profil (`a-z0-9-`) |
 | `language` | Langue de l'agent, code ISO 639-1 |
-| `provider` | `adapter` (contrat d'[adaptateur](../adapters/README.md)), `model`, `base_url` en HTTPS |
+| `provider` | `adapter` (contrat d'[adaptateur](../adapters/README.md)), `model`, `base_url` en HTTPS, `launch` (`provider_id`/`model_id`) pour les sessions réelles |
 | `workdir` | Racine absolue du projet autorisé : seule racine de lecture et d'écriture |
-| `deliverables_dir` | Chemin absolu sous `workdir` : seule destination d'écriture explicite d'un livrable |
+| `deliverables_dir` | Chemin absolu **sous-répertoire strict de `workdir`** : seule destination d'écriture explicite d'un livrable |
 | `capabilities` | Capacités de la V0, fermées par la politique restrictive (voir ci-dessous) |
 | `secrets` | Références uniquement : `{"source": "env" \| "keyring", "ref": "NOM_DE_VARIABLE"}` |
 
@@ -21,7 +21,12 @@ Les capacités d'un profil V0 ne peuvent pas être élargies : `filesystem_read:
 
 ## Secrets
 
-Un profil ne contient jamais de valeur secrète. Un secret est une référence : variable d'environnement (`source: env`) ou entrée de gestionnaire de secrets (`source: keyring`). Le validateur signale les références non résolues en citant le nom de la variable, jamais une valeur. Les erreurs de validation ne reproduisent aucune valeur du profil.
+Un profil ne contient jamais de valeur secrète. Un secret est une référence : variable d'environnement (`source: env`) ou entrée de gestionnaire de secrets (`source: keyring`). Le générateur **refuse explicitement `keyring` en V0** (aucun accès au gestionnaire n'est implémenté : une référence déclarée n'est jamais considérée comme résolue par défaut) ; seule `env` est utilisable. Le validateur signale les références non résolues en citant le nom de la variable, jamais une valeur. Les diagnostics (`validate-profile.mjs`, `generate-config.mjs`) ne reproduisent **aucune valeur du profil** — ni dans les messages d'erreur, ni sur stdout, ni sur stderr : seul le chemin du fichier est cité.
+
+## Sélection du fournisseur (déterministe)
+
+- `provider.launch` (`provider_id`/`model_id`) est **obligatoire** pour un profil `openai-compatible` : la configuration générée épingle `model` à `<provider_id>/<model_id>`. Le comportement attendu est déterministe : profils différents → modèles différents ; variable d'environnement contradictoire de configuration (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`) → ignorée par le [lanceur](../scripts/launch.mjs) ; fournisseur indisponible ou modèle inconnu → erreur explicite, **jamais de repli silencieux** vers un fournisseur ambiant (prouvé en campagne TOM-04 : une URL injoignable produit une erreur réseau répétée, pas un basculement).
+- `base_url` reste l'adresse abstraite du contrat d'adaptateur : elle n'apparaît pas dans la configuration d'exécution ; l'endpoint et la clé du fournisseur viennent de l'environnement de session (variables + `auth.json` de l'installation), au même titre que les secrets.
 
 ## Validation et génération
 
@@ -30,12 +35,16 @@ node scripts/validate-profile.mjs examples/profiles/profile-alpha.json --check-s
 node scripts/generate-config.mjs examples/profiles/profile-alpha.json --out /tmp/tomoe-alpha-config
 ```
 
-- Le générateur refuse un profil invalide ou un secret non résolu, écrit `<out>/opencode.json` et n'écrit **aucune valeur secrète** dans la configuration générée : la clé du fournisseur reste dans l'environnement de session.
+- Le générateur refuse un profil invalide, un secret `keyring` (non implémenté en V0), un secret non résolu, et n'écrit **aucune valeur secrète** dans la configuration générée : la clé du fournisseur reste dans l'environnement de session.
+- `--out <dir>` (cible globale) écrit la configuration de distribution à installer dans l'environnement maîtrisé (par exemple `$HOME/.config/opencode/opencode.json`) : `share` désactivé, `mcp` vide, permissions V2 (`edit` refusé sauf livrable, `shell`/`external_directory`/`webfetch` refusés), `policies` bloquant plugins et MCP (`plugin.use`, `mcp.use` en refus) et `model` épinglé depuis `provider.launch` quand le profil déclare une session réelle.
+- `--project` (cible projet géré) écrit le gabarit à déposer dans `<workdir>/.opencode/opencode.json` : mêmes permissions et politiques, en défense en profondeur.
+- La liste `plugins: ["-*"]` n'est pas utilisée : elle rend la session inopérante (aucun agent résolu, preuves TOM-04) ; les `policies` globales ne sont pas relâchées par une déclaration contraire du projet ouvert.
 - La configuration générée applique la politique restrictive : voir [isolation](../docs/isolation.md) (TOM-04) pour le détail des droits et les preuves.
 - Suite de vérification : `node scripts/test-validate-profile.mjs` (deux profils valident indépendamment, fixtures invalides rejetées, valeur secrète absente de la sortie, adaptateur fictif sans réseau).
 
 ## Exemples
 
 - [`examples/profiles/profile-alpha.json`](../examples/profiles/profile-alpha.json) — adaptateur fictif, un secret d'environnement.
-- [`examples/profiles/profile-beta.json`](../examples/profiles/profile-beta.json) — adaptateur compatible OpenAI, deux secrets (environnements et trousseau).
+- [`examples/profiles/profile-beta.json`](../examples/profiles/profile-beta.json) — adaptateur compatible OpenAI, deux secrets (environnements et trousseau) : valable pour la **validation**, mais le générateur refuse la partie trousseau en V0.
+- [`examples/profiles/profile-gamma.json`](../examples/profiles/profile-gamma.json) — adaptateur compatible OpenAI avec `provider.launch` : le modèle de session est épinglé (`example/example-model-2`).
 - [`examples/profiles/invalid/`](../examples/profiles/invalid/) — champ inconnu, capacité élargie, valeur secrète en clair : les trois sont rejetés.

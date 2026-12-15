@@ -64,16 +64,23 @@ function validateProfile(profile, errors) {
   if (isAbsolute(profile.workdir ?? "") && isAbsolute(profile.deliverables_dir ?? "")) {
     const workdir = resolve(profile.workdir);
     const deliverables = resolve(profile.deliverables_dir);
-    if (!deliverables.startsWith(workdir + "/") && deliverables !== workdir) {
-      errors.add("deliverables_dir", "must be inside workdir");
+    if (!deliverables.startsWith(workdir + "/")) {
+      errors.add("deliverables_dir", "must be a strict subdirectory of workdir");
     }
   }
 
   if (isObj(profile.provider)) {
-    rejectUnknownFields(profile.provider, { adapter: true, model: true, base_url: true }, "provider.", errors);
+    rejectUnknownFields(profile.provider, { adapter: true, model: true, base_url: true, launch: true }, "provider.", errors);
     checkEnum(profile.provider, "adapter", ADAPTERS, errors);
     checkString(profile.provider, "model", { maxLength: 128 }, errors);
     checkString(profile.provider, "base_url", { pattern: /^https:\/\// }, errors);
+    if (isObj(profile.provider.launch)) {
+      rejectUnknownFields(profile.provider.launch, { provider_id: true, model_id: true }, "provider.launch.", errors);
+      checkString(profile.provider.launch, "provider_id", { maxLength: 64, pattern: /^[a-z0-9][a-z0-9-]*$/ }, errors);
+      checkString(profile.provider.launch, "model_id", { maxLength: 128 }, errors);
+    } else if (profile.provider.launch !== undefined) {
+      errors.add("provider.launch", "must be an object");
+    }
   } else if (profile.provider !== undefined) {
     errors.add("provider", "must be an object");
   } else {
@@ -167,7 +174,7 @@ if (isMain) {
   }
 
   const result = validateProfileDocument(profile);
-  for (const message of result.errors) console.error(`${profile.name ?? profilePath}: ${message}`);
+  for (const message of result.errors) console.error(`${profilePath}: ${message}`);
 
   if (result.valid && checkSecrets) {
     for (const missing of checkSecretsResolved(profile)) {
