@@ -55,6 +55,12 @@ Verdict : architecture validée, **ITERATE** — trois écarts d'implémentation
 2. **[P0] Racines de session vérifiées physiquement** : `verifySessionRoots` contrôle que `workspace`, `control` et `output` se résolvent (`realpath`) à leur place dans le répertoire de session **avant** usage — une racine remplacée par un lien symbolique est refusée au lancement (test : racine redirigée refusée).
 3. **[P1] try/finally sur le cycle de vie du HOME** : le corps de la session est enveloppé dans un `try/finally` (`disposeHome`) — une exception inattendue (`mkdirSync`, `writeFileSync`, `cpSync`…) ne peut plus laisser de répertoire temporaire derrière elle.
 
+## Verdict tour 5 (revue externe) : APPROVED
+
+**TOM-04 APPROVED** (tour 5, commit 167dd5a) — les trois corrections sont validées : exclusion des identifiants stockés avec runtime, vérification physique des trois racines, nettoyage par try/finally. **TOM-02 APPROVED** (aucune correction). État : TOM-01/02/04 APPROVED, TOM-03 débloqué, TOM-05/06/07 en attente. La PR #10 est prête pour la **revue humaine de fusion**. Les garanties restent limitées au périmètre et aux plateformes effectivement vérifiés.
+
+Améliorations non bloquantes (P2) portées aux tickets suivants : déplacer `verifySessionRoots` avant toute lecture des métadonnées de contrôle ; à TOM-06, un test provoquant une exception contrôlée après création du HOME temporaire et vérifiant sa suppression.
+
 ## Campagne finale (acceptation, parcours public, run 6)
 
 Sortie : `ALL ACCEPTANCE CHECKS PASSED` (18 vérifications, journaux de cas conservés hors dépôt). Run 6 = parcours tour 5 (auth conditionnelle, racines vérifiées, try/finally).
