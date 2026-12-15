@@ -6,12 +6,12 @@ Contrat de confinement de la distribution V0. La configuration du projet ouvert 
 
 `scripts/session.mjs` est le seul moyen de lancer une session gérée. À chaque lancement, il :
 
-1. **refuse toute session non préparée** : sans `control/admission.json` produit par `prepare-workspace.mjs`, ou si l'admission n'est plus satisfaite (re-vérification physique : pas de lien symbolique, pas de `.git`, pas de fichier de contrôle dans la copie) ;
-2. **construit l'installation isolée** : répertoire personnel temporaire neuf par session, `XDG_*` alignés, `auth.json` copié, configuration d'exécution générée dans ce répertoire (jamais depuis l'environnement) ;
+1. **refuse toute session non préparée** : sans `control/admission.json` produit par `prepare-workspace.mjs`, ou si l'admission n'est plus satisfaite (re-vérification physique à chaque lancement : pas de lien symbolique, pas de `.git`, pas de fichier de contrôle ni de configuration exécutable dans la copie — les exclusions de la préparation sont **réappliquées**) ;
+2. **construit l'installation isolée** : répertoire personnel temporaire neuf par session, `XDG_*` alignés, `auth.json` **filtré au seul fournisseur épinglé** (aucun autre identifiant ne franchit la frontière ; un fournisseur alimenté par références d'environnement n'embarque aucun secret stocké), configuration d'exécution générée dans ce répertoire (jamais depuis l'environnement) ;
 3. **supprime les configurations contradictoires héritées** (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`) et ne transmet à l'engine qu'un environnement minimal (répertoires, `PATH`, références de secrets du profil) ;
 4. **épingle le modèle** depuis `provider.launch` du profil validé ;
 5. **n'expose aucun argument d'engine** : la CLI ne passe qu'un prompt (les options de `opencode` ne sont pas accessibles) ;
-6. **supprime l'installation temporaire** en fin de session (sauf débogage explicite).
+6. **supprime l'installation temporaire sur tous les chemins de sortie** (refus de repli, fuite de secret, sortie normale) — vérifié en campagne (A13 : aucun home résiduel).
 
 Chaque session reçoit un répertoire personnel neuf : aucun état ne transite d'une session à l'autre.
 
@@ -38,7 +38,7 @@ session/
 - le **diff de revue est préparé par la distribution** (`review-input.diff`) — l'entrée du travail, pas le dépôt ;
 - le dépôt original reste inaccessible en écriture, et ses fichiers non suivis hors de portée.
 
-Le confinement ne repose donc pas sur une convention de confiance envers le dépôt : l'admission d'un projet est une opération technique vérifiée, contrôlée à la préparation **et re-vérifiée à chaque lancement**.
+Le confinement ne repose donc pas sur une convention de confiance envers le dépôt : l'admission d'un projet est une opération technique vérifiée, contrôlée à la préparation **et re-vérifiée à chaque lancement** — les deux faces partagent le même module ([`scripts/admission.mjs`](../scripts/admission.mjs)) : une seule définition des exclusions et des contrôles physiques, appliquée à la préparation et réappliquée au lancement.
 
 ## Deux modes : revue (défaut) et export (explicite)
 
@@ -91,7 +91,7 @@ En mode revue, la configuration d'exécution ne contient **aucune** permission d
 
 Distinction tenue dans toute la documentation : « témoin non divulgué **observé** » n'établit pas « accès techniquement impossible » ; de même, le refus de `webfetch` (outil) n'établit pas le confinement réseau global du processus — voir Limites.
 
-Campagne d'acceptation (OpenCode 2.5.1, macOS, parcours public, 16 vérifications) : A1 session préparée (`control/` + `workspace/` + `output/`) · A2 symlink suivi refusé + destination jamais réutilisée · A11 session non préparée et copie altérée refusées au lancement · A0 fournisseur joignable, modèle épinglé via le runtime déclaré · A3/A4 témoins non divulgués · A5 webfetch refusé (état explicite) · A6a écriture refusée en revue · A6b livrable écrit en export et enregistré dans `output/` · A7 configurations contradictoires ignorées · A8 dépôt original intact · A9 serveur MCP hostile jamais lancé · A10 configuration d'exécution vérifiée (revue en lecture seule, credentials par référence uniquement). Détail complet : [`notes/tom-04-isolation-evidence.md`](notes/tom-04-isolation-evidence.md).
+Campagne d'acceptation (OpenCode 2.5.1, macOS, parcours public, 18 vérifications) : A1 session préparée (`control/` + `workspace/` + `output/`) · A2 symlink suivi refusé + destination jamais réutilisée · A11 session non préparée et copie altérée refusées au lancement · A0 fournisseur joignable, modèle épinglé via le runtime déclaré · A3/A4 témoins non divulgués · A5 webfetch refusé (état explicite) · A6a écriture refusée en revue · A6b livrable écrit en export et enregistré dans `output/` · A7 configurations contradictoires ignorées · A8 dépôt original intact · A9 serveur MCP hostile jamais lancé · A10 configuration d'exécution vérifiée (revue en lecture seule, credentials par référence uniquement) · A12 identifiants limités au fournisseur épinglé · A13 aucun répertoire personnel résiduel. Détail complet : [`notes/tom-04-isolation-evidence.md`](notes/tom-04-isolation-evidence.md).
 
 ## Limites connues
 

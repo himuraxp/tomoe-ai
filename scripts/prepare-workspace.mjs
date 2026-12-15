@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, cpSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validateProfileDocument } from "./validate-profile.mjs";
-
-const RUNTIME_CONFIG_NAMES = new Set(["opencode.json", "opencode.jsonc"]);
-const CONTROL_NAMES = new Set(["admission.json", "profile.json"]);
+import { scanRepositoryFiles } from "./admission.mjs";
 
 function usage() {
   console.error("usage: prepare-workspace.mjs --profile <profile.json> --repo <repo> --out <session-dir>");
@@ -43,50 +41,14 @@ if (!existsSync(repoArg) || !existsSync(join(repoArg, ".git"))) {
 }
 
 const repo = realpathSync(repoArg);
-const outParent = realpathSync(join(out, ".."));
 const control = join(out, "control");
 const workspace = join(out, "workspace");
 const output = join(out, "output");
 
-const tracked = execFileSync("git", ["-C", repo, "ls-files", "-z"], { maxBuffer: 64 * 1024 * 1024 })
-  .toString()
-  .split("\0")
-  .filter(Boolean);
-
-const refused = [];
-const excluded = [];
-const files = [];
-for (const entry of tracked) {
-  if (entry === ".opencode" || entry.startsWith(".opencode/")) {
-    excluded.push(`${entry} (executable project config)`);
-    continue;
-  }
-  const base = entry.split("/").pop();
-  if (!entry.includes("/") && RUNTIME_CONFIG_NAMES.has(base)) {
-    excluded.push(`${entry} (executable project config)`);
-    continue;
-  }
-  const absolute = join(repo, entry);
-  const stat = lstatSync(absolute);
-  if (stat.isSymbolicLink()) {
-    refused.push(`${entry} (symbolic link)`);
-    continue;
-  }
-  if (!stat.isFile()) {
-    refused.push(`${entry} (not a regular file)`);
-    continue;
-  }
-  const realSource = realpathSync(absolute);
-  if (realSource !== join(repo, entry) && !realSource.startsWith(repo + "/")) {
-    refused.push(`${entry} (resolves outside the repository root)`);
-    continue;
-  }
-  if (!entry.includes("/") && CONTROL_NAMES.has(base)) {
-    refused.push(`${entry} (Tomoe control file name, refused from a repository)`);
-    continue;
-  }
-  files.push({ entry, absolute });
-}
+const scan = scanRepositoryFiles(repo);
+const { files } = scan;
+const excluded = scan.excluded;
+const refused = scan.refused;
 
 if (refused.length > 0) {
   console.error(`${repo}: refusing to build a workspace from uncontrolled content:`);

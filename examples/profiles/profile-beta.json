@@ -5,7 +5,16 @@
   "provider": {
     "adapter": "openai-compatible",
     "model": "beta-model-7",
-    "base_url": "https://beta.example:8443/v1"
+    "base_url": "https://beta.example:8443/v1",
+    "launch": {
+      "provider_id": "beta",
+      "model_id": "beta-model-7",
+      "runtime": {
+        "npm": "@ai-sdk/openai-compatible",
+        "base_url_env": "TOMOE_BETA_BASE_URL",
+        "api_key_env": "TOMOE_BETA_KEY"
+      }
+    }
   },
   "workdir": "/tmp/tomoe-beta",
   "deliverables_dir": "/tmp/tomoe-beta/out/deliverables",

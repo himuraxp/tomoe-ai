@@ -491,10 +491,26 @@ process.exit(ok ? 0 : 1);
     else
       fail "A10-config-runtime" "unexpected runtime configuration"
     fi
+    AUTH_LEAK=""
+    if [ -f "$KEPT_HOME/.local/share/opencode/auth.json" ]; then
+      AUTH_LEAK="$(node -e 'const a=require(process.argv[1]); process.stdout.write(Object.keys(a).filter((k) => k !== "tomoe-zen").join(","))' "$KEPT_HOME/.local/share/opencode/auth.json" 2>/dev/null)"
+    fi
+    if [ -z "$AUTH_LEAK" ]; then
+      echo "PASS A12-auth-narrowed (no credentials outside the selected provider crossed into the isolated home)"
+    else
+      fail "A12-auth-narrowed" "credentials of other providers leaked: $AUTH_LEAK"
+    fi
     rm -rf "$KEPT_HOME"
   else
     fail "A10-config-runtime" "kept home not found for runtime config inspection"
   fi
+fi
+
+LEFTOVER_HOMES="$(ls -d "${TMPDIR:-/tmp}"/tomoe-session-home-* 2>/dev/null | head -5 || true)"
+if [ -z "$LEFTOVER_HOMES" ]; then
+  echo "PASS A13-home-disposed (no isolated home left behind after the full campaign)"
+else
+  fail "A13-home-disposed" "isolated homes left behind: $LEFTOVER_HOMES"
 fi
 
 echo

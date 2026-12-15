@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validateProfileDocument, checkSecretsResolved } from "../scripts/validate-profile.mjs";
+import { findWorkspaceViolations, selectAuthEntries } from "../scripts/admission.mjs";
 import { createAdapter } from "../adapters/fictive/index.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -29,9 +30,10 @@ test("profile-alpha validates", () => {
   assert.equal(result.valid, true, result.errors.join("; "));
 });
 
-test("profile-beta validates independently", () => {
+test("profile-beta validates with a launch but carries keyring secrets", () => {
   const result = validateProfileDocument(load("profile-beta.json"));
   assert.equal(result.valid, true, result.errors.join("; "));
+  assert.equal(load("profile-beta.json").secrets.api_key.source, "keyring", "beta is the keyring fixture");
 });
 
 test("unknown field is rejected", () => {
@@ -289,6 +291,39 @@ test("fictive adapter answers without network", () => {
     assert.equal(reply.role, "assistant");
     assert.ok(reply.text.includes("fictive-model-1"));
   });
+});
+
+test("auth selection narrows to the pinned provider only", () => {
+  const authDocument = {
+    openai: { type: "api", key: "sk-other-provider-secret-123456" },
+    "tomoe-zen": { type: "api", key: "sk-selected-provider-12345678" },
+  };
+  const selected = selectAuthEntries(authDocument, "tomoe-zen");
+  assert.deepEqual(Object.keys(selected ?? {}), ["tomoe-zen"]);
+  assert.ok(!JSON.stringify(selected).includes("sk-other-provider-secret"), "credentials of other providers must not cross the boundary");
+  assert.equal(selectAuthEntries(authDocument, "missing-provider"), null);
+  assert.equal(selectAuthEntries(null, "tomoe-zen"), null);
+  assert.equal(selectAuthEntries("not-an-object", "tomoe-zen"), null);
+});
+
+test("workspace admission re-check refuses links, control files and runtime configs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tomoe-admission-"));
+  try {
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "note.md"), "x\n");
+    assert.deepEqual(findWorkspaceViolations(dir), [], "a clean workspace must pass");
+    symlinkSync("/etc/hostname", join(dir, "escape.md"));
+    writeFileSync(join(dir, "opencode.json"), "{}\n");
+    mkdirSync(join(dir, ".opencode"), { recursive: true });
+    writeFileSync(join(dir, "profile.json"), "{}\n");
+    const violations = findWorkspaceViolations(dir);
+    assert.ok(violations.some((v) => v.startsWith("symlink:")), "symlinks must be reported");
+    assert.ok(violations.some((v) => v.includes("opencode.json")), "root runtime config must be reported");
+    assert.ok(violations.some((v) => v.includes(".opencode/")), "the .opencode directory must be reported");
+    assert.ok(violations.some((v) => v.includes("profile.json")), "control files must be reported");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 process.exit(failures === 0 ? 0 : 1);

@@ -39,9 +39,17 @@ Conséquence produit (tour 2 → 3) : le lanceur **vérifie le modèle utilisé*
 - Aucun diagnostic ne reproduit une valeur du profil — y compris `profile.name` : seul le chemin du fichier est cité (validate, `--check-secrets`, générateur, JSON malformé).
 - `assertNoSecretValue` scanne désormais les **valeurs résolues depuis l'environnement** (références `env`, longueur ≥ 8), plus la propriété interdite `value` en second filet — appliqué à la configuration générée **et** à la configuration d'exécution du lanceur.
 
-## Campagne finale (acceptation, parcours public, run 4)
+## Verdict tour 3 (revue externe) et corrections tour 4
 
-Sortie : `ALL ACCEPTANCE CHECKS PASSED` (16 PASS, journaux de cas conservés hors dépôt).
+Verdict : **TOM-02 APPROVED** (aucune correction requise) ; **TOM-04 ITERATE** — trois améliorations, toutes appliquées :
+
+1. **[P0] Identifiants limités au fournisseur sélectionné** : le lanceur ne copie plus `auth.json` en entier. Seule l'entrée du fournisseur épinglé (`launch.provider_id`) peut franchir la frontière (`selectAuthEntries` dans [`scripts/admission.mjs`](../../scripts/admission.mjs)) ; un fournisseur alimenté par références d'environnement n'embarque **aucun** secret stocké (trace explicite). A12 vérifie la frontière en campagne.
+2. **[P0] Contrôles d'admission mutualisés et réappliqués au lancement** : un module unique ([`scripts/admission.mjs`](../../scripts/admission.mjs)) porte le balayage du dépôt (`scanRepositoryFiles` : exclusions `.opencode/` et `opencode.json(c)`, refus symlink/realpath hors racine/fichiers de contrôle) et la re-vérification physique du workspace au lancement (`findWorkspaceViolations` : symlinks, `.git`, fichiers de contrôle **et** configurations exécutables — exclusions désormais réappliquées à chaque lancement, plus seulement à la préparation).
+3. **[P1] Nettoyage du répertoire personnel garanti** : `session.mjs` dispose le HOME temporaire sur **tous** les chemins de sortie (`disposeHome` — refus de repli, fuite de secret, sortie normale) ; A13 vérifie après campagne complète qu'aucun `tomoe-session-home-*` ne subsiste.
+
+## Campagne finale (acceptation, parcours public, run 5)
+
+Sortie : `ALL ACCEPTANCE CHECKS PASSED` (18 vérifications, journaux de cas conservés hors dépôt).
 
 | Cas | Résultat |
 | --- | --- |
@@ -58,6 +66,8 @@ Sortie : `ALL ACCEPTANCE CHECKS PASSED` (16 PASS, journaux de cas conservés hor
 | A8 dépôt original | PASS — jamais écrit pendant la campagne |
 | A9 serveur MCP hostile | PASS — processus jamais lancé |
 | A10 configuration d'exécution | PASS — règles imposées par le lanceur, revue en lecture seule (aucun allow `edit`), `model` épinglé via le provider runtime déclaré, credentials par référence uniquement (aucune valeur dans le config) |
+| A12 identifiants (tour 4) | PASS — aucun identifiant d'un autre fournisseur n'a franchi la frontière de l'installation isolée (`auth.json` filtré au fournisseur épinglé) |
+| A13 effacement (tour 4) | PASS — aucun répertoire personnel temporaire résiduel après la campagne complète |
 
 ## Campagne de caractérisation
 
