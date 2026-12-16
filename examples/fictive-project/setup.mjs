@@ -59,6 +59,10 @@ const project = realpathSync(out);
 mkdirSync(join(project, "deliverables"), { recursive: true });
 
 if (profileTarget) {
+  if (existsSync(profileTarget)) {
+    console.error(`setup: ${profileTarget} already exists — an existing profile is never overwritten (choose another --profile path)`);
+    process.exit(1);
+  }
   mkdirSync(dirname(profileTarget), { recursive: true });
   const profile = {
     schema_version: "1.0.0",

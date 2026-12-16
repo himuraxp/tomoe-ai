@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -123,8 +123,23 @@ function readJson(path, refuseMessage) {
 }
 
 function sessionSucceeded(sessionDir) {
+  return readJsonSoft(join(sessionDir, "output", "result.json"))?.status === "success";
+}
+
+function sessionCompletionRefusal(sessionDir) {
   const result = readJson(join(sessionDir, "output", "result.json"), `${sessionDir}: not a completed review (missing output/result.json)`);
-  return result.status === "success";
+  if (result.status !== "success") {
+    return `session "${basename(sessionDir)}" did not reach a usable result (see its output/result.json) — only successful reviews are exportable`;
+  }
+  return null;
+}
+
+function readJsonSoft(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 function purgeWorkspace(sessionDir) {
@@ -212,10 +227,11 @@ function resolveExportSession(repo) {
     const candidates = [];
     for (const entry of readdirSync(sessionsRoot).filter((entry) => statSync(join(sessionsRoot, entry)).isDirectory())) {
       const dir = join(sessionsRoot, entry);
-      const meta = readJson(join(dir, "control", "review-meta.json"), `${dir}: not a recorded review (missing control/review-meta.json)`);
-      if (meta.profile_name !== wantedProfile) continue;
+      const meta = readJsonSoft(join(dir, "control", "review-meta.json"));
+      if (!meta || meta.profile_name !== wantedProfile) continue;
       if (!sessionSucceeded(dir)) continue;
-      candidates.push({ dir, id: entry, epochMs: Number(readJson(join(dir, "output", "result.json"), `${dir}: no completion record`).recorded_at_epoch_ms ?? 0) });
+      const result = readJsonSoft(join(dir, "output", "result.json"));
+      candidates.push({ dir, id: entry, epochMs: Number(result?.recorded_at_epoch_ms ?? 0) });
     }
     if (candidates.length === 0) refuse(`no successful review to export for profile "${wantedProfile}"`);
     candidates.sort((a, b) => b.epochMs - a.epochMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
@@ -224,9 +240,8 @@ function resolveExportSession(repo) {
   const sessionId = flag("--session");
   if (!sessionId) usage();
   const dir = findSession(sessionId);
-  if (!sessionSucceeded(dir)) {
-    refuse(`session "${sessionId}" did not reach a usable result (see its output/result.json) — only successful reviews are exportable`);
-  }
+  const refusal = sessionCompletionRefusal(dir);
+  if (refusal) refuse(refusal);
   return dir;
 }
 
@@ -247,27 +262,29 @@ function doExport() {
   if (!deliverables || !isAbsolute(deliverables) || !authorized || !isAbsolute(authorized)) {
     refuse(`the recorded review has no usable deliverables directory`);
   }
+  if (authorized === repo || !authorized.startsWith(repo + "/")) {
+    refuse(`the directory authorized by the review resolves outside the original project: ${authorized}`);
+  }
   if (!existsSync(deliverables)) refuse(`the recorded deliverables directory does not exist: ${deliverables}`);
   const realDeliverables = realpathSync(deliverables);
-  const realAuthorized = realpathSync(authorized);
-  if (realAuthorized !== repo && !realAuthorized.startsWith(repo + "/")) {
-    refuse(`the directory authorized by the review resolves outside the original project: ${realAuthorized}`);
-  }
   if (realDeliverables === repo || !realDeliverables.startsWith(repo + "/")) {
     refuse(`the export destination must be a strict subdirectory of the original project: ${realDeliverables}`);
   }
-  if (realDeliverables !== realAuthorized) {
-    refuse(`the export destination ${realDeliverables} is not the directory authorized by the review (${realAuthorized})`);
+  if (realDeliverables !== authorized) {
+    refuse(`the export destination ${realDeliverables} is not the directory authorized by the review (${authorized})`);
   }
 
   const outName = flag("--out") ?? "review.md";
   if (outName.includes("/") || outName.startsWith(".")) refuse(`--out must be a plain file name (got "${outName}")`);
   const destination = join(realDeliverables, outName);
-  if (existsSync(destination)) {
-    refuse(`${destination} already exists — an existing deliverable is never overwritten silently (choose another --out name)`);
+  try {
+    copyFileSync(resultPath, destination, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      refuse(`${destination} already exists — an existing deliverable is never overwritten silently (choose another --out name)`);
+    }
+    throw error;
   }
-
-  cpSync(resultPath, destination);
   console.log(`export: ${destination}`);
   console.log(`export: the draft is a new untracked file — it is never added to the git index, committed or pushed by Tomoe`);
   process.exit(0);

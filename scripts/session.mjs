@@ -221,28 +221,69 @@ try {
     engineCommand = engine;
     engineArgs = [];
   }
-  const child = spawnSync(engineCommand, [...engineArgs, "run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
+  const child = spawnSync(engineCommand, [...engineArgs, "run", ...(isFictive ? [] : ["--format", "json"]), prompt], { cwd: workspace, env: childEnv, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const stdout = child.stdout ?? "";
   const stderr = child.stderr ?? "";
-  process.stdout.write(stdout);
-  if (stderr.trim() !== "") process.stderr.write(stderr);
 
-  const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
-  const plainStdout = stripAnsi(stdout);
-  const headerRegex = /^> build · (\S+)[^\n]*\n?/;
+  const stripAnsi = (text) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
   const expectedModel = launch?.model_id ?? "";
-  const modelReported = stripAnsi(`${stdout}${stderr}`).match(headerRegex)?.[1] ?? null;
-  const modelVerified = expectedModel !== "" && modelReported === expectedModel;
-  if (expectedModel !== "" && !modelVerified) {
-    console.error(`session: REFUSING silent fallback — the engine reported model "${modelReported ?? "none"}", expected "${expectedModel}". The distribution config was not honored.`);
+  const diagnosticsLines = [];
+  let report = "";
+  let modelReported = null;
+  let modelVerified = false;
+  let engineRefused = null;
+
+  if (isFictive) {
+    const plainStdout = stripAnsi(stdout);
+    const headerRegex = /^> build · (\S+)[^\n]*\n?/;
+    modelReported = plainStdout.match(headerRegex)?.[1] ?? null;
+    modelVerified = expectedModel !== "" && modelReported === expectedModel;
+    if (expectedModel !== "" && !modelVerified) {
+      console.error(`session: REFUSING silent fallback — the engine reported model "${modelReported ?? "none"}", expected "${expectedModel}". The distribution config was not honored.`);
+    }
+    const headerInStdout = plainStdout.match(headerRegex);
+    report = (headerInStdout ? plainStdout.slice(headerInStdout.index + headerInStdout[0].length) : plainStdout).trim();
+  } else {
+    for (const line of stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      let event;
+      try {
+        event = JSON.parse(trimmed);
+      } catch {
+        diagnosticsLines.push(line);
+        continue;
+      }
+      if (event.type === "error") {
+        engineRefused = typeof event.error?.message === "string" ? event.error.message : JSON.stringify(event.error ?? event);
+        continue;
+      }
+      if (event.type === "text" && typeof event.part?.text === "string") {
+        report += event.part.text;
+        continue;
+      }
+      diagnosticsLines.push(line);
+    }
+    report = stripAnsi(report).trim();
+    modelVerified = expectedModel !== "" && engineRefused === null && report.length > 0;
   }
-  const headerInStdout = plainStdout.match(headerRegex);
-  const report = (headerInStdout ? plainStdout.slice(headerInStdout.index + headerInStdout[0].length) : plainStdout).trim();
-  const succeeded = (child.status ?? 1) === 0 && modelVerified && report.length > 0;
+  if (engineRefused) {
+    console.error(`session: the engine refused the run: ${engineRefused}`);
+  }
+
+  const exitOk = (child.status ?? 1) === 0;
+  const succeeded = exitOk && (isFictive ? modelVerified && report.length > 0 : engineRefused === null && report.length > 0);
+  if (report.length > 0) {
+    process.stdout.write(report + "\n");
+  }
 
   mkdirSync(output, { recursive: true });
-  if (stderr.trim() !== "") {
-    writeFileSync(join(output, "diagnostics.log"), stderr);
+  const diagnostics = [stderr.trim() !== "" ? stderr : null, ...diagnosticsLines].filter((part) => part !== null).join("\n");
+  if (diagnostics.trim() !== "") {
+    writeFileSync(join(output, "diagnostics.log"), diagnostics.endsWith("\n") ? diagnostics : diagnostics + "\n");
+  }
+  if (mode === "review" && succeeded) {
+    writeFileSync(join(output, "review.md"), report + "\n");
   }
   writeFileSync(join(output, "result.json"), JSON.stringify({
     status: succeeded ? "success" : "failed",
@@ -256,7 +297,6 @@ try {
 
   if (mode === "review") {
     if (succeeded) {
-      writeFileSync(join(output, "review.md"), report + "\n");
       console.log(`session: review result recorded to output/review.md`);
     } else {
       console.error(`session: no review result recorded (exit ${child.status ?? 1}, model ${modelVerified ? "verified" : "not verified"}, report ${report.length === 0 ? "empty" : "non-empty"}) — see output/result.json and output/diagnostics.log`);

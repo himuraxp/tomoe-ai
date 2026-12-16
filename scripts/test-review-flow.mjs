@@ -675,6 +675,134 @@ test("R24 a model sharing only the expected prefix is refused (exact model ident
   }
 });
 
+const JSON_SCHEMA_CHECK = (value, schema, path = "$") => {
+  const refusals = [];
+  const check = (v, s, p) => {
+    if (s.type === "object" && (typeof v !== "object" || v === null || Array.isArray(v))) return refusals.push(`${p}: must be an object`);
+    if (s.type === "string" && typeof v !== "string") return refusals.push(`${p}: must be a string`);
+    if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+      for (const key of s.required ?? []) {
+        if (!(key in v)) refusals.push(`${p}.${key}: required`);
+      }
+      if (Object.keys(v).length < (s.minProperties ?? 0)) refusals.push(`${p}: too few properties`);
+      const props = s.properties ?? {};
+      const patternProps = Object.entries(s.patternProperties ?? {});
+      for (const [key, child] of Object.entries(v)) {
+        const childSchema = props[key] ?? patternProps.find(([pattern]) => new RegExp(pattern).test(key))?.[1];
+        if (!childSchema) {
+          if (s.additionalProperties === false) refusals.push(`${p}.${key}: unknown field`);
+          continue;
+        }
+        check(child, childSchema, `${p}.${key}`);
+      }
+    }
+    if (typeof v === "string") {
+      if (v.length < (s.minLength ?? 0)) refusals.push(`${p}: too short`);
+      if (s.maxLength !== undefined && v.length > s.maxLength) refusals.push(`${p}: too long`);
+      if (s.pattern !== undefined && !new RegExp(s.pattern).test(v)) refusals.push(`${p}: pattern mismatch`);
+    }
+    if (s.const !== undefined && v !== s.const) refusals.push(`${p}: must equal ${JSON.stringify(s.const)}`);
+    if (s.enum !== undefined && !s.enum.includes(v)) refusals.push(`${p}: must be one of ${JSON.stringify(s.enum)}`);
+    for (const clause of s.allOf ?? []) {
+      const holds = clause.if ? checkQuiet(v, clause.if) : true;
+      if (clause.if && !holds) continue;
+      if (clause.then) check(v, clause.then, p);
+      if (clause.else && !holds) check(v, clause.else, p);
+    }
+  };
+  const checkQuiet = (v, s) => {
+    const saved = [...refusals];
+    refusals.length = 0;
+    check(v, s, path);
+    const holds = refusals.length === 0;
+    refusals.length = 0;
+    refusals.push(...saved);
+    return holds;
+  };
+  check(value, schema, path);
+  return refusals;
+};
+
+const readSchema = () => JSON.parse(readFileSync(join(ROOT, "schemas", "profile.schema.json"), "utf8"));
+
+test("R25 the published JSON Schema accepts the demo and example profiles and keeps the real adapter strict", () => {
+  const schema = readSchema();
+  const home = fresh("r25-home");
+  try {
+    const setup = spawnSync(process.execPath, [SETUP, "--profile", join(home, "profiles", "default.json")], { encoding: "utf8", cwd: ROOT });
+    assert.equal(setup.status, 0, `setup --profile failed: ${setup.stderr}`);
+    const demoProfile = JSON.parse(readFileSync(join(home, "profiles", "default.json"), "utf8"));
+    assert.deepEqual(JSON_SCHEMA_CHECK(demoProfile, schema), [], `the demo profile must validate against the published schema: ${JSON.stringify(JSON_SCHEMA_CHECK(demoProfile, schema))}`);
+    for (const name of ["profile-alpha.json", "profile-beta.json", "profile-gamma.json"]) {
+      const example = JSON.parse(readFileSync(join(ROOT, "examples", "profiles", name), "utf8"));
+      assert.deepEqual(JSON_SCHEMA_CHECK(example, schema), [], `${name} must validate against the published schema`);
+    }
+    const realAdapter = { ...demoProfile, provider: { adapter: "openai-compatible", model: "m", base_url: "https://x.example/api", launch: { provider_id: "p", model_id: "m", runtime: { npm: "@ai-sdk/openai-compatible", base_url_env: "B", api_key_env: "K" } } }, secrets: {} };
+    const realRefusals = JSON_SCHEMA_CHECK(realAdapter, schema);
+    assert.ok(realRefusals.some((message) => message.includes("secrets")), "an openai-compatible profile without secrets must be refused by the schema");
+    const noRuntime = JSON.parse(JSON.stringify(realAdapter));
+    delete noRuntime.provider.launch.runtime;
+    noRuntime.secrets = { api_key: { source: "env", ref: "K" } };
+    assert.ok(JSON_SCHEMA_CHECK(noRuntime, schema).some((message) => message.includes("launch.runtime")), "an openai-compatible launch without runtime must be refused by the schema");
+  } finally {
+    cleanup(home);
+  }
+});
+
+test("R26 deliverable and demo profile creation are exclusive (no overwrite window)", () => {
+  const { parent, project } = fakeProject("r26");
+  const home = fresh("r26-home");
+  try {
+    cpSync(installedOnce, home, { recursive: true });
+    writeProfile(home, "p1", project);
+    assert.equal(review(home, project, "p1").status, 0);
+    const first = runTomoe(home, ["export", "--repo", project, "--last", "--out", "race.md", "--profile", "p1"]);
+    assert.equal(first.status, 0);
+    const second = runTomoe(home, ["export", "--repo", project, "--last", "--out", "race.md", "--profile", "p1"]);
+    assert.notEqual(second.status, 0, "a concurrent creation must not overwrite the first draft");
+    assert.match(second.stderr, /never overwritten/);
+    const profileTarget = join(home, "profiles", "existing.json");
+    writeFileSync(profileTarget, "{}");
+    const setup = spawnSync(process.execPath, [SETUP, "--profile", profileTarget], { encoding: "utf8", cwd: ROOT });
+    assert.notEqual(setup.status, 0, "setup --profile must refuse an existing profile");
+    assert.match(setup.stderr, /never overwritten/);
+    assert.equal(readFileSync(profileTarget).toString(), "{}", "the existing profile must stay untouched");
+  } finally {
+    cleanup(parent);
+    cleanup(home);
+  }
+});
+
+test("R27 an interrupted session is ignored by --last and refused for explicit export", () => {
+  const { parent, project } = fakeProject("r27");
+  const home = fresh("r27-home");
+  try {
+    cpSync(installedOnce, home, { recursive: true });
+    writeProfile(home, "p1", project);
+    assert.equal(review(home, project, "p1").status, 0);
+    const completedId = lastSession(home, project);
+    const interruptedId = `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}-deadbeef`;
+    mkdirSync(join(sessionsRoot(home, project), interruptedId, "control"), { recursive: true });
+    writeFileSync(join(sessionsRoot(home, project), interruptedId, "control", "review-meta.json"), JSON.stringify({
+      session_id: interruptedId, project_key: "x", repository: project, profile_name: "p1",
+      profile_path: join(home, "profiles", "p1.json"), deliverables_dir: join(project, "deliverables"),
+      authorized_deliverables_dir: join(project, "deliverables"), instruction_source: "generic", built_at: new Date().toISOString(),
+    }, null, 2));
+    const last = runTomoe(home, ["export", "--repo", project, "--last", "--profile", "p1", "--out", "ok.md"]);
+    assert.equal(last.status, 0, `--last must skip the interrupted session: ${last.stderr}`);
+    const recordedId = sessionsOf(home, project).filter((id) => id !== interruptedId).at(-1);
+    const okPath = join(project, "deliverables", "ok.md");
+    assert.equal(readFileSync(okPath).toString(), readFileSync(join(sessionsRoot(home, project), recordedId, "output", "review.md")).toString(), "--last must export the completed review");
+    const explicit = runTomoe(home, ["export", "--repo", project, "--session", interruptedId, "--profile", "p1"]);
+    assert.notEqual(explicit.status, 0, "an interrupted session must not be exportable explicitly");
+    assert.match(explicit.stderr, /not a completed review/);
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(parent);
+    cleanup(home);
+  }
+});
+
 cleanup(installedOnce);
 cleanup(resolve(sourceCopy, ".."));
 

@@ -23,9 +23,9 @@
         "base_url": { "type": "string", "format": "uri", "pattern": "^https://" },
         "launch": {
           "type": "object",
-          "required": ["provider_id", "model_id", "runtime"],
+          "required": ["provider_id", "model_id"],
           "additionalProperties": false,
-          "description": "Runtime identity. provider_id/model_id pins the session model; runtime describes the executable provider by environment references only. Required for openai-compatible profiles (an unpinned engine falls back silently to an ambient model). The fictive adapter never launches sessions.",
+          "description": "Runtime identity. provider_id/model_id pins the session model. Required for every profile that launches sessions. For openai-compatible, runtime describes the executable provider by environment references only (an unpinned engine falls back silently to an ambient model). For fictive, the launch pins the deterministic offline engine's model header and needs no runtime driver and no secret.",
           "properties": {
             "provider_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 64 },
             "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -33,6 +33,7 @@
               "type": "object",
               "required": ["npm", "base_url_env", "api_key_env"],
               "additionalProperties": false,
+              "description": "Required for openai-compatible profiles only.",
               "properties": {
                 "npm": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Driver package of the provider (e.g. @ai-sdk/openai-compatible). Without a driver the engine silently ignores the provider." },
                 "base_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64, "description": "Environment variable carrying the provider base URL (reference, never a value)." },
@@ -45,7 +46,12 @@
       "allOf": [
         {
           "if": { "properties": { "adapter": { "const": "openai-compatible" } }, "required": ["adapter"] },
-          "then": { "required": ["launch"] }
+          "then": {
+            "required": ["launch"],
+            "properties": {
+              "launch": { "required": ["provider_id", "model_id", "runtime"] }
+            }
+          }
         }
       ]
     },
@@ -67,7 +73,6 @@
     },
     "secrets": {
       "type": "object",
-      "minProperties": 1,
       "additionalProperties": false,
       "patternProperties": {
         "^[a-z][a-z0-9_]*$": {
@@ -81,5 +86,15 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "provider": { "properties": { "adapter": { "const": "openai-compatible" } }, "required": ["adapter"] } }, "required": ["provider"] },
+      "then": {
+        "properties": {
+          "secrets": { "minProperties": 1 }
+        }
+      }
+    }
+  ]
 }
