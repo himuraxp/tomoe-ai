@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const NODE_MIN_MAJOR = 20;
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+if (nodeMajor < NODE_MIN_MAJOR) {
+  console.error(`tomoe: Node.js >= ${NODE_MIN_MAJOR} required (found ${process.versions.node})`);
+  process.exit(2);
+}
+
+const home = resolve(process.env.TOMOE_HOME ?? join(homedir(), ".tomoe"));
+const manifestPath = join(home, "manifest.json");
+
+function refuse(message) {
+  console.error(`tomoe: ${message}`);
+  process.exit(2);
+}
+
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function resolveOpenCode() {
+  const fromEnv = process.env.TOMOE_OPENCODE;
+  if (fromEnv) return resolve(fromEnv);
+  const which = spawnSync("which", ["opencode"], { encoding: "utf8" });
+  if (which.status !== 0 || !which.stdout.trim()) return null;
+  return which.stdout.trim();
+}
+
+if (!existsSync(manifestPath)) {
+  refuse(`no installation manifest at ${manifestPath} — run the installer (scripts/install.mjs) first`);
+}
+
+let manifest;
+try {
+  manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+} catch {
+  refuse(`${manifestPath} is not readable JSON — the installation is incomplete, run the installer`);
+}
+
+const activeRelease = manifest.active_release;
+const releaseDir = join(home, "releases", String(activeRelease ?? ""));
+if (!activeRelease || !existsSync(releaseDir)) {
+  refuse(`active release "${activeRelease}" is missing — run the installer`);
+}
+
+const divergences = [];
+for (const managed of manifest.managed_files ?? []) {
+  const absolute = join(releaseDir, managed.path);
+  if (!existsSync(absolute) || sha256File(absolute) !== managed.sha256) {
+    divergences.push(managed.path);
+  }
+}
+if (divergences.length > 0) {
+  refuse(`managed files diverge from the manifest (${divergences.join(", ")}) — run the installer`);
+}
+
+const engine = resolveOpenCode();
+if (!engine || !existsSync(engine)) {
+  refuse("the pinned opencode binary cannot be found on PATH (or $TOMOE_OPENCODE) — install opencode or set TOMOE_OPENCODE");
+}
+if (manifest.opencode?.sha256 && sha256File(engine) !== manifest.opencode.sha256) {
+  refuse(`the opencode binary changed since the installation (engine: ${engine}) — run the installer to record the new fingerprint`);
+}
+
+if (process.argv[2] === "--check") {
+  console.log(`tomoe ${manifest.distribution_version} — release ${activeRelease} OK (${(manifest.managed_files ?? []).length} managed files, opencode ${manifest.opencode?.version ?? "?"})`);
+  process.exit(0);
+}
+
+const sessionScript = join(releaseDir, "scripts", "session.mjs");
+if (!existsSync(sessionScript)) {
+  refuse(`active release has no session launcher (${sessionScript})`);
+}
+
+const result = spawnSync(process.execPath, [sessionScript, ...process.argv.slice(2)], {
+  stdio: "inherit",
+  env: { ...process.env, TOMOE_OPENCODE: resolve(engine) },
+});
+process.exit(result.status ?? 1);

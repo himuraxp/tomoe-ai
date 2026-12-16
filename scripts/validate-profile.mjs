@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const SCHEMA_VERSION = "1.0.0";
+export const SCHEMA_VERSION = "1.0.0";
 const ADAPTERS = ["fictive", "openai-compatible"];
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);

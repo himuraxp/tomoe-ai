@@ -194,7 +194,15 @@ try {
   }
 
   console.log(`session: ${mode} mode, model pinned to ${runtimeConfig.model ?? "(none)"}, workspace ${workspace}`);
-  const child = spawnSync("opencode", ["run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
+  const engine = (() => {
+    if (!process.env.TOMOE_OPENCODE) return "opencode";
+    const enginePath = resolve(process.env.TOMOE_OPENCODE);
+    if (!existsSync(enginePath)) {
+      throw new SessionRefused(`the engine path from TOMOE_OPENCODE does not exist: ${enginePath}`);
+    }
+    return enginePath;
+  })();
+  const child = spawnSync(engine, ["run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
   const engineOutput = `${child.stdout ?? ""}${child.stderr ?? ""}`;
   process.stdout.write(engineOutput);
 
