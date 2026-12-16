@@ -291,4 +291,10 @@ test("fictive adapter answers without network", () => {
   });
 });
 
+test("fictive adapter refuses a model that is not a non-empty string", () => {
+  for (const bad of [undefined, "", 123, {}, null]) {
+    assert.throws(() => createAdapter({ model: bad }), /non-empty model string/, `model: ${JSON.stringify(bad)}`);
+  }
+});
+
 process.exit(failures === 0 ? 0 : 1);
