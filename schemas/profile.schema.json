@@ -49,8 +49,8 @@
         }
       ]
     },
-    "workdir": { "type": "string", "absolutePath": true },
-    "deliverables_dir": { "type": "string", "absolutePath": true },
+    "workdir": { "type": "string", "x-absolutePath": true },
+    "deliverables_dir": { "type": "string", "x-absolutePath": true },
     "capabilities": {
       "type": "object",
       "required": ["filesystem_read", "filesystem_write", "shell", "network", "mcp", "plugins", "share"],
