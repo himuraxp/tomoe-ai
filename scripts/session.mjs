@@ -49,6 +49,13 @@ const output = join(sessionDir, "output");
 const admissionPath = join(control, "admission.json");
 const profilePath = join(control, "profile.json");
 
+const rootViolations = verifySessionRoots(sessionDir, { control, workspace, output });
+if (rootViolations.length > 0) {
+  console.error(`${sessionDir}: session roots are not physically in place at launch:`);
+  for (const violation of rootViolations) console.error(`  ${violation}`);
+  process.exit(2);
+}
+
 if (!existsSync(admissionPath) || !existsSync(profilePath)) {
   throw new SessionRefused(`${sessionDir}: not a prepared session (missing control/admission.json) — run scripts/prepare-workspace.mjs first`);
 }
@@ -77,13 +84,6 @@ for (const message of validated.errors) console.error(`${profilePath}: ${message
 if (!validated.valid) process.exit(1);
 if (resolve(profile.workdir) !== resolve(workspace)) {
   throw new SessionRefused(`${profilePath}: profile workdir does not match the prepared workspace`);
-}
-
-const rootViolations = verifySessionRoots(sessionDir, { control, workspace, output });
-if (rootViolations.length > 0) {
-  console.error(`${sessionDir}: session roots are not physically in place at launch:`);
-  for (const violation of rootViolations) console.error(`  ${violation}`);
-  process.exit(2);
 }
 
 const violations = findWorkspaceViolations(workspace);
