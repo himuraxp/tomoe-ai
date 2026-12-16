@@ -6,7 +6,7 @@ export const RUNTIME_CONFIG_NAMES = new Set(["opencode.json", "opencode.jsonc"])
 export const CONTROL_NAMES = new Set(["admission.json", "profile.json", "opencode.json", "opencode.jsonc"]);
 
 export function isExcludedRuntimeConfig(entry) {
-  if (entry === ".opencode" || entry.startsWith(".opencode/")) return true;
+  if (entry.split("/").includes(".opencode")) return true;
   if (!entry.includes("/") && RUNTIME_CONFIG_NAMES.has(entry.split("/").pop())) return true;
   return false;
 }
@@ -80,8 +80,27 @@ export function findWorkspaceViolations(workspace) {
   for (const name of CONTROL_NAMES) {
     if (existsSync(join(workspace, name))) violations.push(`control file in workspace: ${name}`);
   }
-  if (existsSync(join(workspace, ".opencode"))) violations.push("executable project config directory in workspace: .opencode/");
+  for (const dir of findNestedRuntimeConfigDirs(workspace)) {
+    violations.push(`executable project config directory in workspace: ${relative(workspace, dir)}/`);
+  }
   return violations;
+}
+
+function findNestedRuntimeConfigDirs(root) {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const absolute = join(dir, entry.name);
+      if (entry.isDirectory() && entry.name === ".opencode") {
+        found.push(absolute);
+      } else if (entry.isDirectory()) {
+        walk(absolute);
+      }
+    }
+  };
+  walk(root);
+  return found;
 }
 
 export function selectAuthEntries(authDocument, providerId) {

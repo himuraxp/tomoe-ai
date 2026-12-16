@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validateProfileDocument, checkSecretsResolved } from "../scripts/validate-profile.mjs";
-import { findWorkspaceViolations, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "../scripts/admission.mjs";
+import { findWorkspaceViolations, isExcludedRuntimeConfig, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "../scripts/admission.mjs";
 import { createAdapter } from "../adapters/fictive/index.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -348,6 +348,22 @@ test("workspace admission re-check refuses links, control files and runtime conf
     assert.ok(violations.some((v) => v.includes("profile.json")), "control files must be reported");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("nested executable configs are excluded and re-checked at any depth", () => {
+  assert.equal(isExcludedRuntimeConfig("sub/.opencode/opencode.json"), true, "a tracked nested .opencode config must be excluded from the copy");
+  assert.equal(isExcludedRuntimeConfig(".opencode/opencode.json"), true);
+  assert.equal(isExcludedRuntimeConfig("sub/regular.json"), false);
+
+  const workspace = mkdtempSync(join(tmpdir(), "tomoe-nested-"));
+  try {
+    mkdirSync(join(workspace, "sub", ".opencode"), { recursive: true });
+    writeFileSync(join(workspace, "sub", ".opencode", "opencode.json"), "{}");
+    const violations = findWorkspaceViolations(workspace);
+    assert.ok(violations.some((v) => v.includes("sub/.opencode")), "a nested .opencode directory must be a launch violation");
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
   }
 });
 

@@ -24,11 +24,16 @@ const arg = (name) => {
   const i = process.argv.indexOf(name);
   return i > -1 ? process.argv[i + 1] : null;
 };
+const VALUE_FLAGS = new Set(["--session", "--mode", "--prompt", "--seed-state"]);
+const valuePositions = new Set();
+for (let i = 2; i < process.argv.length; i++) {
+  if (VALUE_FLAGS.has(process.argv[i])) valuePositions.add(i + 1);
+}
 const sessionDir = arg("--session") ? resolve(arg("--session")) : null;
 const mode = arg("--mode");
 const prompt = arg("--prompt");
 const seedState = arg("--seed-state");
-const keepHome = process.argv.includes("--keep-home");
+const keepHome = process.argv.some((token, i) => token === "--keep-home" && !valuePositions.has(i));
 
 if (!sessionDir || !mode || !prompt) usage();
 if (mode !== "review" && mode !== "export") {
@@ -95,6 +100,9 @@ for (const entry of missing) {
 if (missing.length > 0) process.exit(1);
 
 const launch = profile.provider?.launch;
+if (!launch) {
+  throw new SessionRefused(`${profilePath}: no provider.launch — a session cannot run without a pinned provider (a fictive-adapter profile never launches a session)`);
+}
 const runtimeRefs = launch?.runtime ? [launch.runtime.base_url_env, launch.runtime.api_key_env] : [];
 for (const ref of runtimeRefs) {
   if (!(ref in process.env)) {
@@ -192,9 +200,13 @@ try {
 
   const expectedHeader = `> build · ${launch?.model_id ?? ""}`;
   const plainOutput = engineOutput.replace(/\x1b\[[0-9;]*m/g, "");
-  if (launch?.model_id && !plainOutput.includes(expectedHeader)) {
-    const usedModel = (plainOutput.match(/> build · (\S+)/) ?? [])[1] ?? "unknown";
-    throw new SessionRefused(`REFUSING silent fallback — the engine ran on "${usedModel}" instead of the pinned model "${launch.model_id}". The distribution config was not honored.`, 1);
+  if (launch?.model_id) {
+    const firstHeader = plainOutput.indexOf("> build · ");
+    const headerAuthentic = firstHeader > -1 && plainOutput.startsWith(expectedHeader, firstHeader);
+    if (!headerAuthentic) {
+      const usedModel = (plainOutput.match(/> build · (\S+)/) ?? [])[1] ?? "unknown";
+      throw new SessionRefused(`REFUSING silent fallback — the engine did not report the pinned model "${launch.model_id}" in its boot header (first model header found: "${usedModel}"). The distribution config was not honored.`, 1);
+    }
   }
 
   if (mode === "export") {
