@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { readInventory, removeReleaseByInventory, sha256File } from "./release-inventory.mjs";
+import { removeReleaseByInventory, sha256File } from "./release-inventory.mjs";
 
 const NODE_MIN_MAJOR = 20;
 const nodeMajor = Number(process.versions.node.split(".")[0]);
@@ -90,17 +90,17 @@ for (const path of divergent) {
 if (existsSync(releasesRoot)) {
   for (const release of readdirSync(releasesRoot)) {
     const dir = join(releasesRoot, release);
-    if (readInventory(dir) === null) {
-      console.warn(`uninstall: release ${release} has no readable inventory — it is preserved (ownership cannot be established)`);
-      continue;
-    }
     const result = removeReleaseByInventory(dir, releasesRoot);
     if (result.status === "preserved-unsafe") {
       console.error(`uninstall: refusing unsafe managed paths resolving physically outside the release (${release}): ${result.unsafe.join(", ")}`);
       process.exit(2);
     }
-    if (result.status === "preserved-no-inventory") {
-      console.warn(`uninstall: release ${release} preserved (no readable inventory)`);
+    if (result.status === "preserved-redirected") {
+      console.warn(`uninstall: release ${release} has been redirected — it is preserved (its physical location is not the expected one)`);
+      continue;
+    }
+    if (result.status === "preserved-no-inventory" || result.status === "preserved-invalid-inventory") {
+      console.warn(`uninstall: release ${release} preserved (${result.status === "preserved-no-inventory" ? "no readable inventory" : "structurally invalid inventory"} — ownership cannot be established)`);
       continue;
     }
     for (const path of result.preserved) {

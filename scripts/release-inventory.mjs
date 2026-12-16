@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+
+const HEX64 = /^[0-9a-f]{64}$/;
 
 export function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -46,12 +48,33 @@ function rmEmptyTree(dir, floor) {
   }
 }
 
-export function removeReleaseByInventory(releaseDir, releasesRoot) {
-  const inventory = readInventory(releaseDir);
-  if (!inventory) {
-    return { status: "preserved-no-inventory", preserved: [], unsafe: [] };
+export function validateInventory(inventory) {
+  if (!inventory || typeof inventory !== "object" || Array.isArray(inventory)) return false;
+  if (!Array.isArray(inventory.managed_files)) return false;
+  for (const managed of inventory.managed_files) {
+    if (!managed || typeof managed !== "object" || Array.isArray(managed)) return false;
+    if (typeof managed.path !== "string" || managed.path.length === 0) return false;
+    if (typeof managed.sha256 !== "string" || !HEX64.test(managed.sha256)) return false;
   }
-  const realRelease = realpathSync(releaseDir);
+  return true;
+}
+
+export function removeReleaseByInventory(releaseDir, releasesRoot) {
+  const realRoot = realpathSync(releasesRoot);
+  const expected = resolve(realRoot, basename(resolve(releaseDir)));
+  let realRelease;
+  try {
+    realRelease = realpathSync(releaseDir);
+  } catch {
+    return { status: "removed", preserved: [], unsafe: [] };
+  }
+  if (realRelease !== expected) {
+    return { status: "preserved-redirected", preserved: [], unsafe: [] };
+  }
+  const inventory = readInventory(releaseDir);
+  if (!inventory || !validateInventory(inventory)) {
+    return { status: "preserved-invalid-inventory", preserved: [], unsafe: [] };
+  }
   const divergentPaths = new Set();
   const unsafe = [];
   for (const managed of inventory.managed_files ?? []) {

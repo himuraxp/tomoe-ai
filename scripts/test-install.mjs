@@ -535,4 +535,49 @@ test("I19 an interrupted launcher replacement is repaired by reinstalling", () =
   }
 });
 
+test("I20 a redirected release directory is preserved and never traversed", () => {
+  const copy = copySource("i20");
+  const home = fresh("i20");
+  const outside = fresh("i20-target");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    const target = join(outside, "redirected-release");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "precious.txt"), "do not touch");
+    symlinkSync(target, join(home, "releases", "redirected-release"));
+    const result = uninstall(home);
+    assert.equal(result.status, 0, `uninstall failed: ${result.stderr}`);
+    assert.match(result.stderr ?? result.stdout, /redirected/);
+    assert.ok(existsSync(join(target, "precious.txt")), "the redirected target must be untouched");
+    assert.ok(existsSync(join(home, "releases", "redirected-release")), "the redirected entry is preserved");
+    assert.ok(!existsSync(join(home, "manifest.json")), "the managed distribution is still removed");
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+    cleanup(outside);
+  }
+});
+
+test("I21 an inventory with an invalid fingerprint never authorizes removal", () => {
+  const copy = copySource("i21");
+  const home = fresh("i21");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    const release = releaseOf(home);
+    const target = join(home, "releases", release, "adapters/README.md");
+    const inventoryPath = join(home, "releases", release, "inventory.json");
+    const inventory = JSON.parse(readFileSync(inventoryPath, "utf8"));
+    inventory.managed_files[0].sha256 = "not-a-fingerprint";
+    writeFileSync(inventoryPath, JSON.stringify(inventory, null, 2));
+    const result = uninstall(home);
+    assert.equal(result.status, 0, `uninstall failed: ${result.stderr}`);
+    assert.match(result.stderr ?? result.stdout, /invalid inventory|preserved/);
+    assert.ok(existsSync(target), "no file may be removed under an invalid inventory");
+    assert.ok(existsSync(inventoryPath), "the invalid inventory is kept with the release it describes");
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
 process.exit(failures === 0 ? 0 : 1);

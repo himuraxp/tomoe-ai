@@ -287,8 +287,8 @@ for (const entry of readdirSync(releasesDir)) {
     console.warn(`tomoe: release ${entry} preserved — managed paths resolve physically outside the release: ${result.unsafe.join(", ")}`);
     continue;
   }
-  if (result.status === "preserved-no-inventory") {
-    console.warn(`tomoe: release ${entry} preserved — no readable inventory (ownership cannot be established)`);
+  if (result.status === "preserved-redirected" || result.status === "preserved-no-inventory" || result.status === "preserved-invalid-inventory") {
+    console.warn(`tomoe: release ${entry} preserved (${result.status === "preserved-redirected" ? "redirected physical location" : result.status === "preserved-no-inventory" ? "no readable inventory" : "structurally invalid inventory"} — ownership cannot be established)`);
     continue;
   }
   if (result.preserved.length > 0) {
