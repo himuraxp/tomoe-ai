@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -39,34 +39,8 @@ const arg = (name) => {
 const hasFlag = (name) => args.includes(name);
 const isUpdate = hasFlag("--update");
 const source = arg("--source") ? resolve(arg("--source")) : null;
-const home = arg("--home") ? resolve(arg("--home")) : resolve(join(homedir(), ".tomoe"));
+const homeArg = arg("--home") ? resolve(arg("--home")) : resolve(join(homedir(), ".tomoe"));
 const profileArg = arg("--profile") ? resolve(arg("--profile")) : null;
-
-if (!source) {
-  console.error("usage: install.mjs --source <distribution clone> [--home <dir>] [--profile <profile.json>] [--update]");
-  process.exit(2);
-}
-if (!existsSync(source)) {
-  console.error(`install: source not found: ${source}`);
-  process.exit(2);
-}
-if (home === resolve("/") || (home === source || home.startsWith(source + "/"))) {
-  console.error("install: the home directory must live outside the distribution source");
-  process.exit(2);
-}
-
-function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
-}
-
-function runGit(cwd, ...gitArgs) {
-  const result = spawnSync("git", gitArgs, { cwd, encoding: "utf8" });
-  if (result.status !== 0) {
-    console.error(`install: git ${gitArgs.join(" ")} failed in ${cwd}: ${(result.stderr ?? "").trim()}`);
-    process.exit(2);
-  }
-  return result.stdout;
-}
 
 function refuse(message) {
   console.error(`install: ${message}`);
@@ -78,23 +52,24 @@ function refuseBeforeMutation(message) {
   process.exit(2);
 }
 
-const manifestPath = join(home, "manifest.json");
-const existingManifest = (() => {
-  if (!existsSync(manifestPath)) return null;
-  try {
-    return JSON.parse(readFileSync(manifestPath, "utf8"));
-  } catch {
-    refuseBeforeMutation(`${manifestPath} is not readable JSON — run the installer without --update to rebuild, or fix/remove the manifest`);
-  }
-})();
-
-if (isUpdate && !existingManifest) {
-  refuseBeforeMutation(`--update requires an existing installation (no manifest at ${manifestPath})`);
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-if (!isUpdate && existingManifest) {
-  console.error(`install: an installation already exists at ${home} (release ${existingManifest.active_release}) — use --update`);
+function runGit(cwd, ...gitArgs) {
+  const result = spawnSync("git", gitArgs, { cwd, encoding: "utf8" });
+  if (result.status !== 0) {
+    refuse(`git ${gitArgs.join(" ")} failed in ${cwd}: ${(result.stderr ?? "").trim()}`);
+  }
+  return result.stdout;
+}
+
+if (!source) {
+  console.error("usage: install.mjs --source <distribution clone> [--home <dir>] [--profile <profile.json>] [--update]");
   process.exit(2);
+}
+if (!existsSync(source)) {
+  refuse(`source not found: ${source}`);
 }
 
 const sourceCommit = runGit(source, "rev-parse", "HEAD").trim();
@@ -117,8 +92,6 @@ for (const path of MANAGED) {
 const distributionVersion = readFileSync(join(source, "VERSION"), "utf8").trim();
 const releaseId = `v${distributionVersion}-${sourceCommit.slice(0, 7)}`;
 
-let engineVersion = null;
-let engineSha256 = null;
 const engine = process.env.TOMOE_OPENCODE ? resolve(process.env.TOMOE_OPENCODE) : (() => {
   const which = spawnSync("which", ["opencode"], { encoding: "utf8" });
   return which.status === 0 && which.stdout.trim() ? which.stdout.trim() : null;
@@ -130,8 +103,43 @@ const versionResult = spawnSync(engine, ["--version"], { encoding: "utf8" });
 if (versionResult.status !== 0) {
   refuseBeforeMutation(`opencode --version failed: ${(versionResult.stderr ?? "").trim()}`);
 }
-engineVersion = versionResult.stdout.trim().split("\n")[0];
-engineSha256 = sha256File(engine);
+const engineVersion = versionResult.stdout.trim().split("\n")[0];
+const engineSha256 = sha256File(engine);
+
+mkdirSync(homeArg, { recursive: true });
+const home = realpathSync(homeArg);
+if (home === "/" || home === realpathSync(homedir()) || home === realpathSync(source) || home.startsWith(realpathSync(source) + "/")) {
+  refuse("the home directory must live outside the distribution source");
+}
+
+const manifestPath = join(home, "manifest.json");
+const existingManifest = (() => {
+  if (!existsSync(manifestPath)) return null;
+  try {
+    return JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    refuseBeforeMutation(`${manifestPath} is not readable JSON — run uninstall with --purge --yes after repairing, or fix/remove the manifest`);
+  }
+})();
+
+if (isUpdate && !existingManifest) {
+  refuseBeforeMutation(`--update requires an existing installation (no manifest at ${manifestPath})`);
+}
+
+if (existingManifest && !isUpdate) {
+  if (existingManifest.active_release === releaseId) {
+    const divergent = (existingManifest.managed_files ?? []).filter((managed) => {
+      const file = join(home, "releases", existingManifest.active_release, managed.path);
+      return !existsSync(file) || sha256File(file) !== managed.sha256;
+    });
+    if (divergent.length > 0 || existingManifest.opencode?.sha256 !== engineSha256) {
+      refuseBeforeMutation(`installation diverges from release ${releaseId} (${divergent.length > 0 ? `modified managed files: ${divergent.join(", ")}` : "the engine fingerprint changed"}) — diagnose and repair before reinstalling`);
+    }
+    console.log(`tomoe: release ${releaseId} is already installed and intact — success without mutation (profiles are not touched on a no-mutation reinstall)`);
+    process.exit(0);
+  }
+  refuseBeforeMutation(`a different version is installed (${existingManifest.active_release} -> ${releaseId}) — use --update to upgrade`);
+}
 
 const staging = join(home, "staging");
 rmSync(staging, { recursive: true, force: true });
@@ -164,6 +172,14 @@ if (profileArg) {
   if (!result.valid) {
     refuseBeforeMutation(`profile ${profileArg} is invalid and the installation stopped: ${result.errors.join("; ")}`);
   }
+  const targetProfile = join(profilesDir, basename(profileArg));
+  if (existsSync(targetProfile)) {
+    if (readFileSync(targetProfile).equals(readFileSync(profileArg))) {
+      console.log(`tomoe: profile ${basename(profileArg)} is already installed unchanged — no overwrite`);
+    } else {
+      refuseBeforeMutation(`profile ${basename(profileArg)} already exists with different content — automatic overwrite is forbidden in V0 (remove it explicitly or choose another name)`);
+    }
+  }
 }
 
 if (existingManifest && existingManifest.profile_schema_version !== SCHEMA_VERSION) {
@@ -190,10 +206,32 @@ if (existingManifest && existsSync(profilesDir)) {
 const releasesDir = join(home, "releases");
 mkdirSync(releasesDir, { recursive: true });
 const releaseDir = join(releasesDir, releaseId);
-rmSync(releaseDir, { recursive: true, force: true });
-renameSync(staging, releaseDir);
 
-const managedFiles = MANAGED.map((path) => ({ path, sha256: sha256File(join(releaseDir, path)) }));
+if (existsSync(releaseDir)) {
+  const stagedShas = MANAGED.map((path) => sha256File(join(staging, path)));
+  const intact = MANAGED.every((path, i) => {
+    const file = join(releaseDir, path);
+    return existsSync(file) && sha256File(file) === stagedShas[i];
+  });
+  if (!intact) {
+    refuseBeforeMutation(`release ${releaseId} already exists and diverges from the verified source — releases are immutable in V0: repair the existing release explicitly (uninstall + reinstall)`);
+  }
+  console.log(`tomoe: release ${releaseId} already prepared and intact — reusing it without mutation`);
+  rmSync(staging, { recursive: true, force: true });
+} else {
+  renameSync(staging, releaseDir);
+}
+
+const inventoryPath = join(releaseDir, "inventory.json");
+if (!existsSync(inventoryPath)) {
+  const inventory = {
+    release: releaseId,
+    created_at: new Date().toISOString(),
+    managed_files: MANAGED.map((path) => ({ path, sha256: sha256File(join(releaseDir, path)) })),
+  };
+  writeFileSync(`${inventoryPath}.tmp`, `${JSON.stringify(inventory, null, 2)}\n`);
+  renameSync(`${inventoryPath}.tmp`, inventoryPath);
+}
 
 const previousRelease = existingManifest?.active_release ?? null;
 for (const entry of readdirSync(releasesDir)) {
@@ -201,12 +239,12 @@ for (const entry of readdirSync(releasesDir)) {
   rmSync(join(releasesDir, entry), { recursive: true, force: true });
 }
 
-mkdirSync(join(home, "bin"), { recursive: true });
-copyFileSync(join(releaseDir, "bin/tomoe"), join(home, "bin/tomoe"));
-chmodSync(join(home, "bin/tomoe"), 0o755);
 if (profileArg) {
   mkdirSync(profilesDir, { recursive: true });
-  copyFileSync(profileArg, join(profilesDir, basename(profileArg)));
+  const targetProfile = join(profilesDir, basename(profileArg));
+  if (!existsSync(targetProfile)) {
+    copyFileSync(profileArg, targetProfile);
+  }
 }
 
 const manifest = {
@@ -216,19 +254,26 @@ const manifest = {
   active_release: releaseId,
   previous_release: previousRelease,
   profile_schema_version: SCHEMA_VERSION,
-  installed_at: new Date().toISOString(),
+  installed_at: (existingManifest?.active_release === releaseId ? existingManifest.installed_at : null) ?? new Date().toISOString(),
   opencode: { version: engineVersion, sha256: engineSha256 },
-  managed_files: managedFiles,
+  managed_files: MANAGED.map((path) => ({ path, sha256: sha256File(join(releaseDir, path)) })),
 };
 
 const manifestTmp = `${manifestPath}.tmp`;
 writeFileSync(manifestTmp, `${JSON.stringify(manifest, null, 2)}\n`);
 renameSync(manifestTmp, manifestPath);
 
+const launcher = join(home, "bin/tomoe");
+mkdirSync(join(home, "bin"), { recursive: true });
+const launcherTmp = `${launcher}.tmp`;
+copyFileSync(join(releaseDir, "bin/tomoe"), launcherTmp);
+chmodSync(launcherTmp, 0o755);
+renameSync(launcherTmp, launcher);
+
 const action = isUpdate ? "updated" : "installed";
 console.log(`tomoe ${action}: ${releaseId} (previous: ${previousRelease ?? "none"})`);
 console.log(`  home: ${home}`);
-console.log(`  launcher: ${join(home, "bin/tomoe")}`);
-console.log(`  managed files: ${managedFiles.length} (sha256 recorded)`);
+console.log(`  launcher: ${launcher}`);
+console.log(`  managed files: ${manifest.managed_files.length} (sha256 recorded per release inventory)`);
 console.log(`  opencode: ${engineVersion} (sha256 ${engineSha256.slice(0, 12)}…)`);
 console.log(`  profiles preserved: ${existsSync(profilesDir) ? readdirSync(profilesDir).filter((f) => f.endsWith(".json")).join(", ") || "none" : "none"}`);

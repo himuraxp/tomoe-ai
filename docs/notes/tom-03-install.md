@@ -129,3 +129,14 @@ Idempotent : réinstaller remplace exactement les fichiers gérés, ne touche ja
 3. Le manifest doit-il porter l'empreinte du binaire OpenCode dès TOM-03 (mécanique) alors que l'épinglage complet est exigé au TOM-07 ?
 4. La mise à jour doit-elle pouvoir changer la version du schéma de profil (refus proposé) ou jamais en V0 ?
 5. Placement des profils : `~/.tomoe/profiles/` (retenue) vs `$XDG_CONFIG_HOME/tomoe/profiles/` ?
+
+## Corrections de la revue tour 2 (implémentées)
+
+- **Releases immuables** : une release existante intacte est réutilisée sans mutation ; divergente, elle est refusée (réparation explicite exigée) ; le lanceur est remplacé après l'activation ; le nettoyage des anciennes releases n'intervient qu'après une activation réussie. L'ancienne version active reste opérationnelle pendant toute installation ou mise à jour interrompue.
+- **Confinement physique** : les racines et les chemins gérés sont vérifiés par `realpath` avant toute opération destructive (un chemin qui résout hors de la release est refusé) — les contrôles lexicaux ne suffisent pas.
+- **Inventaire par release** : chaque release porte son propre `inventory.json` (fichiers gérés + empreintes) ; la désinstallation supprime par inventaire — une release sans inventaire lisible est préservée (appartenance non établie) ; les fichiers gérés modifiés localement sont signalés et préservés dans toutes les releases.
+- **Purge limitée à Tomoe** : la purge supprime la distribution, les profils et l'état ; tout fichier inconnu est préservé (et signalé) ; un manifeste absent ou illisible fait refuser la désinstallation ET la purge (l'appartenance ne peut pas être établie).
+- **Moteur vérifié = moteur exécuté** : `bin/tomoe` vérifie l'empreinte du binaire puis transmet son chemin absolu à `session.mjs` (`TOMOE_OPENCODE`) ; un chemin inexistant est refusé ; test à deux moteurs fictifs distincts (celui sélectionné s'exécute, celui du PATH jamais).
+- **Idempotence de l'installation** : même version, fichiers intacts → succès sans mutation ; nouvelle version sans `--update` → refus explicite ; installation divergente → diagnostic explicite.
+- **Profils** : un profil existant n'est jamais écrasé automatiquement (identique → aucune mutation, différent → refus), y compris en mise à jour avec `--profile`.
+- **Matrice étendue (17/17 PASS)** : I02 (double installation sans mutation), I10 (altération préservée dans une release précédente via son inventaire), I12 (fichier inconnu survit à la purge ; home supprimé si rien d'inconnu), I13 (chemin physique extérieur refusé + manifeste illisible refuse aussi la purge), I14 (deux moteurs fictifs), I16 (staging préparé non activé ne casse jamais l'active), I17 (non-écrasement des profils).

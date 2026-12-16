@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from "node:assert";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -59,6 +59,37 @@ const copySource = (label) => {
 const releaseOf = (home) => JSON.parse(readFileSync(join(home, "manifest.json"), "utf8")).active_release;
 const cleanup = (dir) => rmSync(dir, { recursive: true, force: true });
 
+function miniProject(label) {
+  const project = fresh(`proj-${label}`);
+  spawnSync("git", ["init", "-q", project], { encoding: "utf8" });
+  writeFileSync(join(project, "README.md"), `project ${label}\n`);
+  commitIn(project, "init");
+  mkdirSync(join(project, "deliverables"), { recursive: true });
+  return project;
+}
+
+function sessionProfile(project, name) {
+  return {
+    schema_version: "1.0.0",
+    name,
+    language: "en",
+    provider: {
+      adapter: "openai-compatible",
+      model: "test-model",
+      base_url: "https://fictive.example/api",
+      launch: {
+        provider_id: "tomoe-zen",
+        model_id: "euria-code-tiny",
+        runtime: { npm: "@ai-sdk/openai-compatible", base_url_env: "OPENAI_BASE_URL", api_key_env: "OPENAI_API_KEY" },
+      },
+    },
+    workdir: project,
+    deliverables_dir: join(project, "deliverables"),
+    capabilities: { filesystem_read: "project", filesystem_write: "explicit", shell: "deny", network: "provider-only", mcp: "off", plugins: "off", share: "off" },
+    secrets: { provider_key: { source: "env", ref: "OPENAI_API_KEY" }, provider_url: { source: "env", ref: "OPENAI_BASE_URL" } },
+  };
+}
+
 test("I01 clean installation produces an operational distribution", () => {
   const copy = copySource("i01");
   const home = fresh("i01");
@@ -73,6 +104,7 @@ test("I01 clean installation produces an operational distribution", () => {
     for (const managed of manifest.managed_files) {
       assert.ok(existsSync(join(home, "releases", manifest.active_release, managed.path)), managed.path);
     }
+    assert.ok(existsSync(join(home, "releases", manifest.active_release, "inventory.json")), "each release carries its own inventory");
     assert.equal(check(home).status, 0, `launcher --check failed: ${check(home).stderr}`);
   } finally {
     cleanup(home);
@@ -80,7 +112,7 @@ test("I01 clean installation produces an operational distribution", () => {
   }
 });
 
-test("I02 reinstalling the same source is idempotent", () => {
+test("I02 running the installer twice without changes performs no mutation", () => {
   const copy = copySource("i02");
   const home = fresh("i02");
   try {
@@ -88,11 +120,13 @@ test("I02 reinstalling the same source is idempotent", () => {
     writeFileSync(join(home, "profiles", "keep.json"), readFileSync(join(copy, "examples/profiles/profile-alpha.json"), "utf8"));
     assert.equal(install(home, copy).status, 0);
     const before = JSON.parse(readFileSync(join(home, "manifest.json"), "utf8"));
-    const updated = update(home, copy);
-    assert.equal(updated.status, 0, `update failed: ${updated.stderr}`);
+    const releasesBefore = readFileSync(join(home, "releases", before.active_release, "adapters/README.md"), "utf8");
+    const second = install(home, copy);
+    assert.equal(second.status, 0, `second installer run failed: ${second.stderr}`);
+    assert.match(second.stdout, /without mutation/);
     const after = JSON.parse(readFileSync(join(home, "manifest.json"), "utf8"));
-    assert.equal(after.active_release, before.active_release);
-    assert.equal(after.source_commit, before.source_commit);
+    assert.deepEqual(after, before, "the manifest must be untouched by a no-mutation reinstall");
+    assert.equal(readFileSync(join(home, "releases", after.active_release, "adapters/README.md"), "utf8"), releasesBefore);
     assert.ok(existsSync(join(home, "profiles", "keep.json")), "profiles must survive a reinstall");
     assert.equal(check(home).status, 0);
   } finally {
@@ -173,6 +207,7 @@ test("I07 interrupted update keeps the old release operational", () => {
     const oldRelease = releaseOf(home);
     mkdirSync(join(home, "staging/scripts"), { recursive: true });
     writeFileSync(join(home, "staging/scripts/session.mjs"), "truncated garbage");
+    assert.equal(check(home).status, 0, "the active release must stay operational while a staging exists");
     const readme = join(copy, "adapters/README.md");
     writeFileSync(readme, `${readFileSync(readme, "utf8")}\nI07 marker\n`);
     commitIn(copy, "chore: distribution change");
@@ -230,18 +265,22 @@ test("I09 profile schema change refuses the update without mutation", () => {
   }
 });
 
-test("I10 locally altered managed file is preserved by uninstall", () => {
+test("I10 locally altered managed files are preserved in every release", () => {
   const copy = copySource("i10");
   const home = fresh("i10");
   try {
     assert.equal(install(home, copy).status, 0);
-    const release = releaseOf(home);
-    const target = join(home, "releases", release, "adapters/README.md");
-    writeFileSync(target, `${readFileSync(target, "utf8")}\nlocal edit\n`);
+    const first = releaseOf(home);
+    const readme = join(copy, "adapters/README.md");
+    writeFileSync(readme, `${readFileSync(readme, "utf8")}\nI10 marker\n`);
+    commitIn(copy, "chore: distribution change");
+    assert.equal(update(home, copy).status, 0);
+    const previousFile = join(home, "releases", first, "adapters/README.md");
+    writeFileSync(previousFile, `${readFileSync(previousFile, "utf8")}\nlocal edit in previous release\n`);
     const result = uninstall(home);
     assert.equal(result.status, 0, `uninstall failed: ${result.stderr}`);
     assert.match(result.stderr ?? result.stdout, /preserved/);
-    assert.ok(existsSync(target), "the locally modified file must survive");
+    assert.ok(existsSync(previousFile), "the altered file in the previous release must survive via its inventory");
     assert.ok(!existsSync(join(home, "manifest.json")), "manifest removed");
   } finally {
     cleanup(home);
@@ -272,41 +311,25 @@ test("I11 standard uninstall removes the distribution and keeps user data", () =
   }
 });
 
-test("I12 purge removes everything only after confirmation", () => {
+test("I12 purge removes Tomoe data and never unknown user files", () => {
   const copy = copySource("i12");
   const home = fresh("i12");
   try {
-    assert.equal(install(home, copy).status, 0);
+    assert.equal(install(home, copy, ["--profile", join(copy, "examples/profiles/profile-alpha.json")]).status, 0);
+    writeFileSync(join(home, "unknown-user-file.txt"), "keep me too");
     const refused = uninstall(home, ["--purge"]);
     assert.equal(refused.status, 2, "purge without --yes must be refused");
-    assert.equal(uninstall(home, ["--purge", "--yes"]).status, 0);
-    assert.ok(!existsSync(home), "purge removes the whole home");
-  } finally {
-    cleanup(home);
-    cleanup(copy);
-  }
-});
-
-test("I13 unsafe manifest paths and corrupted manifests refuse removal", () => {
-  const copy = copySource("i13");
-  const home = fresh("i13");
-  try {
-    assert.equal(install(home, copy).status, 0);
-    const manifest = JSON.parse(readFileSync(join(home, "manifest.json"), "utf8"));
-    manifest.managed_files = [{ path: "../../escape/secret", sha256: "x" }];
-    writeFileSync(join(home, "manifest.json"), JSON.stringify(manifest));
-    const refused = uninstall(home);
-    assert.equal(refused.status, 2, "a managed path outside the release must be refused");
-    assert.match(refused.stderr, /unsafe managed path/);
-    assert.ok(existsSync(join(home, "releases")), "nothing is removed on refusal");
-
-    const home2 = fresh("i13b");
+    const purged = uninstall(home, ["--purge", "--yes"]);
+    assert.equal(purged.status, 0, `purge failed: ${purged.stderr}`);
+    assert.ok(!existsSync(join(home, "releases")), "distribution removed by purge");
+    assert.ok(!existsSync(join(home, "profiles")), "Tomoe profiles removed by purge");
+    assert.ok(!existsSync(join(home, "manifest.json")), "manifest removed by purge");
+    assert.ok(existsSync(join(home, "unknown-user-file.txt")), "unknown files must survive a purge");
+    const home2 = fresh("i12b");
     try {
       assert.equal(install(home2, copy).status, 0);
-      writeFileSync(join(home2, "manifest.json"), "{corrupted");
-      assert.equal(uninstall(home2).status, 2, "a corrupted manifest must refuse the uninstall");
-      assert.equal(update(home2, copy).status, 2, "a corrupted manifest must refuse the update");
       assert.equal(uninstall(home2, ["--purge", "--yes"]).status, 0);
+      assert.ok(!existsSync(home2), "without unknown files the whole home is removed by purge");
     } finally {
       cleanup(home2);
     }
@@ -316,20 +339,85 @@ test("I13 unsafe manifest paths and corrupted manifests refuse removal", () => {
   }
 });
 
-test("I14 a changed engine fingerprint is detected at launch", () => {
+test("I13 unsafe release paths and unreadable manifests refuse removal", () => {
+  const copy = copySource("i13");
+  const home = fresh("i13");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    const outside = fresh("i13-target");
+    const secretOutside = join(outside, "escape-target.txt");
+    writeFileSync(secretOutside, "outside\n");
+    const release = releaseOf(home);
+    symlinkSync(secretOutside, join(home, "releases", release, "scripts/escape.mjs"));
+    const manifest = JSON.parse(readFileSync(join(home, "manifest.json"), "utf8"));
+    manifest.managed_files.push({ path: "scripts/escape.mjs", sha256: "0".repeat(64) });
+    writeFileSync(join(home, "manifest.json"), JSON.stringify(manifest, null, 2));
+    const refused = uninstall(home);
+    assert.equal(refused.status, 2, "a managed path resolving physically outside the release must be refused");
+    assert.match(refused.stderr, /outside/);
+    assert.ok(existsSync(join(home, "releases", release)), "nothing is removed on refusal");
+    assert.ok(existsSync(realpathSync(secretOutside)), "the outside target is untouched");
+
+    const home2 = fresh("i13b");
+    try {
+      assert.equal(install(home2, copy).status, 0);
+      writeFileSync(join(home2, "manifest.json"), "{corrupted");
+      assert.equal(uninstall(home2).status, 2, "a corrupted manifest must refuse the uninstall");
+      assert.equal(update(home2, copy).status, 2, "a corrupted manifest must refuse the update");
+      assert.equal(uninstall(home2, ["--purge", "--yes"]).status, 2, "a corrupted manifest must also refuse the purge");
+      assert.ok(existsSync(join(home2, "releases")), "nothing is removed while ownership cannot be established");
+    } finally {
+      cleanup(home2);
+    }
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
+test("I14 the verified engine is the engine that actually runs", () => {
   const copy = copySource("i14");
   const home = fresh("i14");
+  const engines = fresh("i14-engines");
   try {
     assert.equal(install(home, copy).status, 0);
     const manifest = JSON.parse(readFileSync(join(home, "manifest.json"), "utf8"));
     manifest.opencode.sha256 = "0".repeat(64);
     writeFileSync(join(home, "manifest.json"), JSON.stringify(manifest, null, 2));
-    const result = runLauncher(home, ["--check"]);
-    assert.equal(result.status, 2, "the launcher must refuse a changed engine fingerprint");
-    assert.match(result.stderr, /changed since the installation/);
+    const tampered = runLauncher(home, ["--check"]);
+    assert.equal(tampered.status, 2, "the launcher must refuse a changed engine fingerprint");
+    assert.match(tampered.stderr, /changed since the installation/);
+
+    const traceA = join(engines, "trace-a.log");
+    const traceB = join(engines, "trace-b.log");
+    const fake = (trace) => `#!/bin/bash\necho "engine ran" >> ${trace}\nexit 0\n`;
+    const engineA = join(engines, "engine-a");
+    const engineB = join(engines, "opencode");
+    writeFileSync(engineA, fake(traceA));
+    writeFileSync(engineB, fake(traceB));
+    chmodSync(engineA, 0o755);
+    chmodSync(engineB, 0o755);
+
+    const project = miniProject("i14");
+    const profile = sessionProfile(project, "engine-binding");
+    const profilePath = join(engines, "profile.json");
+    writeFileSync(profilePath, JSON.stringify(profile, null, 2));
+    const release = releaseOf(home);
+    const session = join(engines, "session");
+    const prepared = spawnSync(process.execPath, [join(home, "releases", release, "scripts/prepare-workspace.mjs"), "--profile", profilePath, "--repo", project, "--out", session], { encoding: "utf8" });
+    assert.equal(prepared.status, 0, `prepare-workspace failed: ${prepared.stderr}`);
+
+    const run = spawnSync(process.execPath, [join(home, "releases", release, "scripts/session.mjs"), "--session", session, "--mode", "review", "--prompt", "ok"], {
+      encoding: "utf8",
+      env: { ...env, TOMOE_OPENCODE: engineA, PATH: `${engines}:${process.env.PATH ?? ""}` },
+    });
+    assert.notEqual(run.status, 0, "the fake engine cannot answer: the session must refuse");
+    assert.ok(existsSync(traceA), "the explicitly selected engine must be the one executed");
+    assert.ok(!existsSync(traceB), "an engine resolved from PATH must never run when an explicit engine is verified");
   } finally {
     cleanup(home);
     cleanup(copy);
+    cleanup(engines);
   }
 });
 
@@ -344,6 +432,51 @@ test("I15 an ignored file in the clone is never distributed", () => {
     const release = releaseOf(home);
     assert.ok(!existsSync(join(home, "releases", release, "scripts/ambient-ignored.mjs")), "ignored files must not be copied");
     assert.equal(check(home).status, 0);
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
+test("I16 a prepared but non-activated staging never breaks the active release", () => {
+  const copy = copySource("i16");
+  const home = fresh("i16");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    const active = releaseOf(home);
+    mkdirSync(join(home, "staging/scripts"), { recursive: true });
+    writeFileSync(join(home, "staging/scripts/session.mjs"), "complete but never activated");
+    assert.equal(check(home).status, 0, "the active release must stay operational with a prepared staging present");
+    const readme = join(copy, "adapters/README.md");
+    writeFileSync(readme, `${readFileSync(readme, "utf8")}\nI16 marker\n`);
+    commitIn(copy, "chore: distribution change");
+    assert.equal(update(home, copy).status, 0);
+    assert.notEqual(releaseOf(home), active);
+    assert.equal(check(home).status, 0);
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
+test("I17 an existing profile is never overwritten automatically", () => {
+  const copy = copySource("i17");
+  const home = fresh("i17");
+  try {
+    const profilePath = join(copy, "examples/profiles/profile-alpha.json");
+    assert.equal(install(home, copy, ["--profile", profilePath]).status, 0);
+    const before = readFileSync(join(home, "profiles/profile-alpha.json"), "utf8");
+    const modified = JSON.parse(before);
+    modified.name = "alpha-renamed";
+    const modifiedPath = join(copy, "profile-alpha.json");
+    writeFileSync(modifiedPath, JSON.stringify(modified, null, 2));
+    const refused = update(home, copy, ["--profile", modifiedPath]);
+    assert.equal(refused.status, 2, "overwriting an existing different profile must be refused");
+    assert.match(refused.stderr, /overwrite is forbidden/);
+    assert.equal(readFileSync(join(home, "profiles/profile-alpha.json"), "utf8"), before, "the existing profile must be untouched");
+    const identical = install(home, copy, ["--profile", profilePath]);
+    assert.equal(identical.status, 0, `reinstalling the same profile must succeed: ${identical.stderr}`);
+    assert.equal(readFileSync(join(home, "profiles/profile-alpha.json"), "utf8"), before);
   } finally {
     cleanup(home);
     cleanup(copy);
