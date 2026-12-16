@@ -75,6 +75,38 @@ if (process.argv[2] === "--check") {
   process.exit(0);
 }
 
+if (process.argv[2] === "review" || process.argv[2] === "export") {
+  const reviewScript = join(releaseDir, "scripts", "review.mjs");
+  if (!existsSync(reviewScript)) {
+    refuse(`active release has no review flow (${reviewScript})`);
+  }
+  const result = spawnSync(process.execPath, [reviewScript, ...process.argv.slice(2)], {
+    stdio: "inherit",
+    env: { ...process.env, TOMOE_HOME: home, TOMOE_OPENCODE: resolve(engine) },
+  });
+  process.exit(result.status ?? 1);
+}
+
+if (process.argv[2] === "--help" || process.argv[2] === "help" || process.argv[2] === "-h") {
+  process.stdout.write([
+    "tomoe — local review distribution",
+    "",
+    "usage:",
+    "  tomoe review --repo <path> [--prompt <text>] [--profile <name>]      review the uncommitted changes of a project",
+    "  tomoe export --repo <path> [--session <id> | --last] [--out <name>]  save the reviewed result into the project",
+    "  tomoe --check                                                        verify the installation",
+    "  tomoe --session <dir> --mode <review|export> --prompt <text>         raw session launcher (advanced)",
+    "",
+    "examples:",
+    "  tomoe review --repo ./my-project",
+    '  tomoe review --repo ./my-project --prompt "Analyze regression risks"',
+    "  tomoe export --repo ./my-project --last",
+    "",
+    "profiles live in <home>/profiles/<name>.json (default name: default).",
+  ].join("\n") + "\n");
+  process.exit(0);
+}
+
 const sessionScript = join(releaseDir, "scripts", "session.mjs");
 if (!existsSync(sessionScript)) {
   refuse(`active release has no session launcher (${sessionScript})`);

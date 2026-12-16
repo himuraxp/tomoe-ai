@@ -15,6 +15,8 @@ const MANAGED = [
   "scripts/admission.mjs",
   "scripts/generate-config.mjs",
   "scripts/prepare-workspace.mjs",
+  "scripts/review.mjs",
+  "scripts/review-instruction.md",
   "scripts/session.mjs",
   "scripts/test-validate-profile.mjs",
   "scripts/validate-profile.mjs",
@@ -23,6 +25,7 @@ const MANAGED = [
   "schemas/profile.schema.json",
   "adapters/README.md",
   "adapters/fictive/index.mjs",
+  "adapters/fictive/engine.mjs",
 ];
 const EXECUTABLES = new Set(["bin/tomoe", "scripts/verify-isolation.sh"]);
 const MANIFEST_VERSION = 1;

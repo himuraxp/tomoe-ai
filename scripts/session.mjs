@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, lstatSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { validateProfileDocument, checkSecretsResolved, assertNoSecretValue } from "./validate-profile.mjs";
 import { distributionConfig } from "./generate-config.mjs";
 import { findWorkspaceViolations, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "./admission.mjs";
@@ -101,7 +102,7 @@ if (missing.length > 0) process.exit(1);
 
 const launch = profile.provider?.launch;
 if (!launch) {
-  throw new SessionRefused(`${profilePath}: no provider.launch — a session cannot run without a pinned provider (a fictive-adapter profile never launches a session)`);
+  throw new SessionRefused(`${profilePath}: no provider.launch — a session cannot run without a pinned provider (provider_id/model_id/runtime must be declared in the profile)`);
 }
 const runtimeRefs = launch?.runtime ? [launch.runtime.base_url_env, launch.runtime.api_key_env] : [];
 for (const ref of runtimeRefs) {
@@ -194,15 +195,30 @@ try {
   }
 
   console.log(`session: ${mode} mode, model pinned to ${runtimeConfig.model ?? "(none)"}, workspace ${workspace}`);
-  const engine = (() => {
-    if (!process.env.TOMOE_OPENCODE) return "opencode";
-    const enginePath = resolve(process.env.TOMOE_OPENCODE);
-    if (!existsSync(enginePath)) {
-      throw new SessionRefused(`the engine path from TOMOE_OPENCODE does not exist: ${enginePath}`);
+  const isFictive = profile.provider?.adapter === "fictive";
+  let engineCommand;
+  let engineArgs;
+  if (isFictive) {
+    const fictiveEngine = join(dirname(fileURLToPath(import.meta.url)), "..", "adapters", "fictive", "engine.mjs");
+    if (!existsSync(fictiveEngine)) {
+      throw new SessionRefused(`the fictive adapter engine is missing from the distribution (${fictiveEngine})`);
     }
-    return enginePath;
-  })();
-  const child = spawnSync(engine, ["run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
+    engineCommand = process.execPath;
+    engineArgs = [fictiveEngine];
+    childEnv.TOMOE_MODEL_ID = launch?.model_id ?? "fictive-model";
+  } else {
+    const engine = (() => {
+      if (!process.env.TOMOE_OPENCODE) return "opencode";
+      const enginePath = resolve(process.env.TOMOE_OPENCODE);
+      if (!existsSync(enginePath)) {
+        throw new SessionRefused(`the engine path from TOMOE_OPENCODE does not exist: ${enginePath}`);
+      }
+      return enginePath;
+    })();
+    engineCommand = engine;
+    engineArgs = [];
+  }
+  const child = spawnSync(engineCommand, [...engineArgs, "run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
   const engineOutput = `${child.stdout ?? ""}${child.stderr ?? ""}`;
   process.stdout.write(engineOutput);
 
@@ -215,6 +231,12 @@ try {
       const usedModel = (plainOutput.match(/> build · (\S+)/) ?? [])[1] ?? "unknown";
       throw new SessionRefused(`REFUSING silent fallback — the engine did not report the pinned model "${launch.model_id}" in its boot header (first model header found: "${usedModel}"). The distribution config was not honored.`, 1);
     }
+  }
+
+  if (mode === "review") {
+    mkdirSync(output, { recursive: true });
+    writeFileSync(join(output, "review.md"), engineOutput);
+    console.log(`session: review result recorded to output/review.md`);
   }
 
   if (mode === "export") {
