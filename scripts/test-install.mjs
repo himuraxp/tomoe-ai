@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { sha256File } from "./release-inventory.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const INSTALL = join(ROOT, "scripts/install.mjs");
@@ -398,6 +399,9 @@ test("I14 the verified engine is the engine that actually runs", () => {
     chmodSync(engineA, 0o755);
     chmodSync(engineB, 0o755);
 
+    manifest.opencode = { version: "fake-a", sha256: sha256File(engineA) };
+    writeFileSync(join(home, "manifest.json"), JSON.stringify(manifest, null, 2));
+
     const project = miniProject("i14");
     const profile = sessionProfile(project, "engine-binding");
     const profilePath = join(engines, "profile.json");
@@ -407,12 +411,12 @@ test("I14 the verified engine is the engine that actually runs", () => {
     const prepared = spawnSync(process.execPath, [join(home, "releases", release, "scripts/prepare-workspace.mjs"), "--profile", profilePath, "--repo", project, "--out", session], { encoding: "utf8" });
     assert.equal(prepared.status, 0, `prepare-workspace failed: ${prepared.stderr}`);
 
-    const run = spawnSync(process.execPath, [join(home, "releases", release, "scripts/session.mjs"), "--session", session, "--mode", "review", "--prompt", "ok"], {
+    const run = spawnSync(process.execPath, [join(home, "bin/tomoe"), "--session", session, "--mode", "review", "--prompt", "ok"], {
       encoding: "utf8",
-      env: { ...env, TOMOE_OPENCODE: engineA, PATH: `${engines}:${process.env.PATH ?? ""}` },
+      env: { ...env, TOMOE_HOME: home, TOMOE_OPENCODE: engineA, PATH: `${engines}:${process.env.PATH ?? ""}` },
     });
     assert.notEqual(run.status, 0, "the fake engine cannot answer: the session must refuse");
-    assert.ok(existsSync(traceA), "the explicitly selected engine must be the one executed");
+    assert.ok(existsSync(traceA), "the explicitly selected engine must be the one executed through the installed launcher");
     assert.ok(!existsSync(traceB), "an engine resolved from PATH must never run when an explicit engine is verified");
   } finally {
     cleanup(home);
@@ -477,6 +481,54 @@ test("I17 an existing profile is never overwritten automatically", () => {
     const identical = install(home, copy, ["--profile", profilePath]);
     assert.equal(identical.status, 0, `reinstalling the same profile must succeed: ${identical.stderr}`);
     assert.equal(readFileSync(join(home, "profiles/profile-alpha.json"), "utf8"), before);
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
+test("I18 cleaning after activation preserves altered files from older releases", () => {
+  const copy = copySource("i18");
+  const home = fresh("i18");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    const v1 = releaseOf(home);
+    const v1Readme = join(home, "releases", v1, "adapters/README.md");
+    writeFileSync(v1Readme, `${readFileSync(v1Readme, "utf8")}\nlocal edit kept in v1\n`);
+    const bump = (marker) => {
+      const readme = join(copy, "adapters/README.md");
+      writeFileSync(readme, `${readFileSync(readme, "utf8")}\n${marker}\n`);
+      commitIn(copy, `chore: ${marker}`);
+    };
+    bump("I18 v2");
+    assert.equal(update(home, copy).status, 0);
+    const v2 = releaseOf(home);
+    bump("I18 v3");
+    const updated = update(home, copy);
+    assert.equal(updated.status, 0, `third update failed: ${updated.stderr}`);
+    const v3 = releaseOf(home);
+    assert.notEqual(v3, v2);
+    assert.match(readFileSync(join(home, "releases", v3, "adapters/README.md"), "utf8"), /I18 v3/);
+    assert.ok(existsSync(join(home, "releases", v2)), "the previous release is kept");
+    assert.ok(existsSync(v1Readme), "the locally altered file of the oldest release must survive its inventory-based cleanup");
+    assert.match(readFileSync(v1Readme, "utf8"), /local edit kept in v1/);
+    assert.equal(check(home).status, 0);
+  } finally {
+    cleanup(home);
+    cleanup(copy);
+  }
+});
+
+test("I19 an interrupted launcher replacement is repaired by reinstalling", () => {
+  const copy = copySource("i19");
+  const home = fresh("i19");
+  try {
+    assert.equal(install(home, copy).status, 0);
+    rmSync(join(home, "bin/tomoe"), { force: true });
+    const rerun = install(home, copy);
+    assert.equal(rerun.status, 0, `reinstall must repair the launcher: ${rerun.stderr}`);
+    assert.match(rerun.stdout, /restored/);
+    assert.equal(check(home).status, 0, "the installation must be operational again after the repair");
   } finally {
     cleanup(home);
     cleanup(copy);

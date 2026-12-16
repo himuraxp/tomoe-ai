@@ -80,5 +80,8 @@ if (!existsSync(sessionScript)) {
   refuse(`active release has no session launcher (${sessionScript})`);
 }
 
-const result = spawnSync(process.execPath, [sessionScript, ...process.argv.slice(2)], { stdio: "inherit" });
+const result = spawnSync(process.execPath, [sessionScript, ...process.argv.slice(2)], {
+  stdio: "inherit",
+  env: { ...process.env, TOMOE_OPENCODE: resolve(engine) },
+});
 process.exit(result.status ?? 1);

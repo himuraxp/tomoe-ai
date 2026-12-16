@@ -1,0 +1,81 @@
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+export function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+export function readInventory(releaseDir) {
+  const inventoryPath = join(releaseDir, "inventory.json");
+  if (!existsSync(inventoryPath)) return null;
+  try {
+    return JSON.parse(readFileSync(inventoryPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function rmEmptyTree(dir, floor) {
+  const strip = (d) => {
+    let entries = [];
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) strip(join(d, entry.name));
+    }
+    try {
+      if (readdirSync(d).length === 0) rmdirSync(d);
+    } catch {
+      return;
+    }
+  };
+  strip(resolve(dir));
+  let current = resolve(dir);
+  while (current !== floor && current.startsWith(floor)) {
+    try {
+      if (readdirSync(current).length > 0) return;
+      rmdirSync(current);
+    } catch {
+      return;
+    }
+    current = dirname(current);
+  }
+}
+
+export function removeReleaseByInventory(releaseDir, releasesRoot) {
+  const inventory = readInventory(releaseDir);
+  if (!inventory) {
+    return { status: "preserved-no-inventory", preserved: [], unsafe: [] };
+  }
+  const realRelease = realpathSync(releaseDir);
+  const divergentPaths = new Set();
+  const unsafe = [];
+  for (const managed of inventory.managed_files ?? []) {
+    const path = String(managed.path ?? "");
+    const file = join(releaseDir, path);
+    if (!existsSync(file)) continue;
+    const realFile = realpathSync(file);
+    if (realFile !== realRelease && !realFile.startsWith(realRelease + "/")) {
+      unsafe.push(path);
+      continue;
+    }
+    if (typeof managed.sha256 === "string" && sha256File(file) !== managed.sha256) {
+      divergentPaths.add(path);
+    }
+  }
+  if (unsafe.length > 0) {
+    return { status: "preserved-unsafe", preserved: [...divergentPaths], unsafe };
+  }
+  for (const managed of inventory.managed_files ?? []) {
+    const path = String(managed.path ?? "");
+    if (divergentPaths.has(path)) continue;
+    rmSync(join(releaseDir, path), { force: true });
+  }
+  rmSync(join(releaseDir, "inventory.json"), { force: true });
+  rmEmptyTree(releaseDir, resolve(releasesRoot));
+  return { status: "removed", preserved: [...divergentPaths], unsafe: [] };
+}

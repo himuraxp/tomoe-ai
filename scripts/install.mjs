@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { removeReleaseByInventory } from "./release-inventory.mjs";
 
 const NODE_MIN_MAJOR = 20;
 const MANAGED = [
@@ -17,6 +18,7 @@ const MANAGED = [
   "scripts/session.mjs",
   "scripts/test-validate-profile.mjs",
   "scripts/validate-profile.mjs",
+  "scripts/release-inventory.mjs",
   "scripts/verify-isolation.sh",
   "schemas/profile.schema.json",
   "adapters/README.md",
@@ -135,6 +137,18 @@ if (existingManifest && !isUpdate) {
     if (divergent.length > 0 || existingManifest.opencode?.sha256 !== engineSha256) {
       refuseBeforeMutation(`installation diverges from release ${releaseId} (${divergent.length > 0 ? `modified managed files: ${divergent.join(", ")}` : "the engine fingerprint changed"}) — diagnose and repair before reinstalling`);
     }
+    const activeDir = join(home, "releases", releaseId);
+    const launcher = join(home, "bin/tomoe");
+    const launcherIntact = existsSync(launcher) && existsSync(join(activeDir, "bin/tomoe")) && sha256File(launcher) === sha256File(join(activeDir, "bin/tomoe"));
+    if (!launcherIntact) {
+      mkdirSync(join(home, "bin"), { recursive: true });
+      const launcherTmp = `${launcher}.tmp`;
+      copyFileSync(join(activeDir, "bin/tomoe"), launcherTmp);
+      chmodSync(launcherTmp, 0o755);
+      renameSync(launcherTmp, launcher);
+      console.log(`tomoe: release ${releaseId} is intact — the installed launcher was missing or divergent and has been restored`);
+      process.exit(0);
+    }
     console.log(`tomoe: release ${releaseId} is already installed and intact — success without mutation (profiles are not touched on a no-mutation reinstall)`);
     process.exit(0);
   }
@@ -234,10 +248,6 @@ if (!existsSync(inventoryPath)) {
 }
 
 const previousRelease = existingManifest?.active_release ?? null;
-for (const entry of readdirSync(releasesDir)) {
-  if (entry === releaseId || entry === previousRelease) continue;
-  rmSync(join(releasesDir, entry), { recursive: true, force: true });
-}
 
 if (profileArg) {
   mkdirSync(profilesDir, { recursive: true });
@@ -269,6 +279,22 @@ const launcherTmp = `${launcher}.tmp`;
 copyFileSync(join(releaseDir, "bin/tomoe"), launcherTmp);
 chmodSync(launcherTmp, 0o755);
 renameSync(launcherTmp, launcher);
+
+for (const entry of readdirSync(releasesDir)) {
+  if (entry === releaseId || entry === previousRelease) continue;
+  const result = removeReleaseByInventory(join(releasesDir, entry), releasesDir);
+  if (result.status === "preserved-unsafe") {
+    console.warn(`tomoe: release ${entry} preserved — managed paths resolve physically outside the release: ${result.unsafe.join(", ")}`);
+    continue;
+  }
+  if (result.status === "preserved-no-inventory") {
+    console.warn(`tomoe: release ${entry} preserved — no readable inventory (ownership cannot be established)`);
+    continue;
+  }
+  if (result.preserved.length > 0) {
+    console.warn(`tomoe: release ${entry} cleaned with locally modified files preserved: ${result.preserved.join(", ")}`);
+  }
+}
 
 const action = isUpdate ? "updated" : "installed";
 console.log(`tomoe ${action}: ${releaseId} (previous: ${previousRelease ?? "none"})`);
