@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "name": "profile-gamma",
+  "language": "en",
+  "provider": {
+    "adapter": "openai-compatible",
+    "model": "example-model-2",
+    "base_url": "https://api.example.invalid/v1",
+    "launch": {
+      "provider_id": "example",
+      "model_id": "example-model-2",
+      "runtime": {
+        "npm": "@ai-sdk/openai-compatible",
+        "base_url_env": "TOMOE_EXAMPLE_BASE_URL",
+        "api_key_env": "TOMOE_EXAMPLE_KEY"
+      }
+    }
+  },
+  "workdir": "/tmp/tomoe-gamma",
+  "deliverables_dir": "/tmp/tomoe-gamma/deliverables",
+  "capabilities": {
+    "filesystem_read": "project",
+    "filesystem_write": "explicit",
+    "shell": "deny",
+    "network": "provider-only",
+    "mcp": "off",
+    "plugins": "off",
+    "share": "off"
+  },
+  "secrets": {
+    "api_key": { "source": "env", "ref": "TOMOE_GAMMA_KEY" }
+  }
+}

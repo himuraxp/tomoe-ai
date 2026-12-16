@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0.0",
+  "name": "invalid-loose-capabilities",
+  "language": "en",
+  "provider": {
+    "adapter": "fictive",
+    "model": "fictive-model-1",
+    "base_url": "https://fictive.example/api"
+  },
+  "workdir": "/tmp/tomoe-invalid-2",
+  "deliverables_dir": "/tmp/tomoe-invalid-2/deliverables",
+  "capabilities": {
+    "filesystem_read": "project",
+    "filesystem_write": "explicit",
+    "shell": "ask",
+    "network": "provider-only",
+    "mcp": "off",
+    "plugins": "off",
+    "share": "off"
+  },
+  "secrets": {
+    "api_key": { "source": "env", "ref": "TOMOE_INVALID_2_KEY" }
+  }
+}

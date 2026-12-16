@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/himuraxp/tomoe-ai/schemas/profile.schema.json",
+  "title": "Tomoe profile",
+  "description": "Installation profile for a Tomoe distribution. Version 1.0.0. Secrets are references only: a profile never carries a secret value.",
+  "type": "object",
+  "required": ["schema_version", "name", "language", "provider", "workdir", "deliverables_dir", "capabilities", "secrets"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "language": { "type": "string", "pattern": "^[a-z]{2}$" },
+    "provider": {
+      "type": "object",
+      "required": ["adapter", "model", "base_url"],
+      "additionalProperties": false,
+      "properties": {
+        "adapter": { "enum": ["fictive", "openai-compatible"] },
+        "model": {
+          "type": "string", "minLength": 1, "maxLength": 128,
+          "description": "Abstract model name on the adapter contract. The runtime model is provider.launch.model_id only."
+        },
+        "base_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "launch": {
+          "type": "object",
+          "required": ["provider_id", "model_id", "runtime"],
+          "additionalProperties": false,
+          "description": "Runtime identity. provider_id/model_id pins the session model; runtime describes the executable provider by environment references only. Required for openai-compatible profiles (an unpinned engine falls back silently to an ambient model). The fictive adapter never launches sessions.",
+          "properties": {
+            "provider_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "maxLength": 64 },
+            "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "runtime": {
+              "type": "object",
+              "required": ["npm", "base_url_env", "api_key_env"],
+              "additionalProperties": false,
+              "properties": {
+                "npm": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Driver package of the provider (e.g. @ai-sdk/openai-compatible). Without a driver the engine silently ignores the provider." },
+                "base_url_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64, "description": "Environment variable carrying the provider base URL (reference, never a value)." },
+                "api_key_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64, "description": "Environment variable carrying the provider API key (reference, never a value)." }
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "adapter": { "const": "openai-compatible" } }, "required": ["adapter"] },
+          "then": { "required": ["launch"] }
+        }
+      ]
+    },
+    "workdir": { "type": "string", "x-absolutePath": true },
+    "deliverables_dir": { "type": "string", "x-absolutePath": true },
+    "capabilities": {
+      "type": "object",
+      "required": ["filesystem_read", "filesystem_write", "shell", "network", "mcp", "plugins", "share"],
+      "additionalProperties": false,
+      "properties": {
+        "filesystem_read": { "const": "project" },
+        "filesystem_write": { "const": "explicit" },
+        "shell": { "const": "deny" },
+        "network": { "const": "provider-only" },
+        "mcp": { "const": "off" },
+        "plugins": { "const": "off" },
+        "share": { "const": "off" }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_]*$": {
+          "type": "object",
+          "required": ["source", "ref"],
+          "additionalProperties": false,
+          "properties": {
+            "source": { "enum": ["env", "keyring"] },
+            "ref": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+          }
+        }
+      }
+    }
+  }
+}
