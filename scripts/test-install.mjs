@@ -47,6 +47,9 @@ const commitIn = (copy, message) => {
   const run = (gitArgs) =>
     spawnSync("git", ["-C", copy, "-c", "user.email=tomoe@example.invalid", "-c", "user.name=tomoe", ...gitArgs], { encoding: "utf8" });
   assert.equal(run(["add", "-A"]).status, 0, "git add failed in the source copy");
+  const pending = run(["status", "--porcelain"]);
+  assert.equal(pending.status, 0, "git status failed in the source copy");
+  if (pending.stdout.trim() === "") return;
   const commit = run(["commit", "-m", message]);
   assert.equal(commit.status, 0, `git commit failed in the source copy: ${commit.stderr}`);
 };
