@@ -18,5 +18,5 @@ const reply = await adapter.complete([{ role: "user", text: "…" }]);
 ## Écriture d'un adaptateur
 
 - Un répertoire par adaptateur sous `adapters/`, point d'entrée `index.mjs`, export `id` et `createAdapter`.
-- Le réseau est restreint à l'URL de service déclarée dans le profil (`base_url`).
+- En V0, l'adaptateur fictif n'a pas de réseau. Pour un adaptateur réel, le réseau est restreint à l'endpoint du fournisseur déclaré par le profil, résolu depuis l'environnement de session (`launch.runtime`, voir le [contrat de profil](../docs/profile.md)) — l'adresse `base_url` du profil reste l'adresse abstraite du contrat d'adaptateur et n'apparaît pas dans la configuration d'exécution.
 - Toute extension du contrat passe par une nouvelle version du schéma de profil, jamais par un champ additionnel libre.
