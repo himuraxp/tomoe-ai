@@ -13,6 +13,7 @@ export function buildPermissions(workdir, deliverables, { readOnly = false } = {
     { action: "shell", resource: "*", effect: "deny" },
     { action: "external_directory", resource: "*", effect: "deny" },
     { action: "webfetch", resource: "*", effect: "deny" },
+    { action: "execute", resource: "*", effect: "deny" },
   ];
   if (!readOnly) {
     const deliverablesGlob = `${relative(resolve(workdir), resolve(deliverables))}/**`;
