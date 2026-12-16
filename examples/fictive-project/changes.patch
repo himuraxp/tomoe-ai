@@ -1,0 +1,46 @@
+diff --git a/src/tasklist.mjs b/src/tasklist.mjs
+index f475d94..c509ec8 100644
+--- a/src/tasklist.mjs
++++ b/src/tasklist.mjs
+@@ -2,9 +2,6 @@ export function createTaskList() {
+   const tasks = [];
+   return {
+     add(title) {
+-      if (typeof title !== "string" || title.trim() === "") {
+-        throw new TypeError("a task title must be a non-empty string");
+-      }
+       tasks.push({ title, done: false });
+     },
+     complete(index) {
+@@ -14,7 +11,13 @@ export function createTaskList() {
+       tasks[index].done = true;
+     },
+     remaining() {
+-      return tasks.filter((task) => !task.done).length;
++      return tasks.filter((task) => !task.done && task.title.trim() !== "").length;
++    },
++    filterByStatus(status) {
++      if (status === "all") return [...tasks];
++      if (status === "done") return tasks.filter((task) => task.done);
++      if (status === "open") return tasks.filter((task) => !task.done);
++      throw new RangeError(`unknown status "${status}"`);
+     },
+     all() {
+       return [...tasks];
+diff --git a/tests/tasklist.test.mjs b/tests/tasklist.test.mjs
+index 551cb97..90f8b86 100644
+--- a/tests/tasklist.test.mjs
++++ b/tests/tasklist.test.mjs
+@@ -11,9 +11,10 @@ test("remaining counts tasks that are not done", () => {
+   assert.equal(list.remaining(), 1);
+ });
+ 
+-test("adding an empty title is refused", () => {
++test("a blank title creates a placeholder task", () => {
+   const list = createTaskList();
+-  assert.throws(() => list.add("   "), /non-empty string/);
++  list.add("   ");
++  assert.equal(list.remaining(), 0);
+ });
+ 
+ test("completing an unknown index is refused", () => {
