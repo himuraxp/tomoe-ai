@@ -231,6 +231,7 @@ try {
   let report = "";
   let modelReported = null;
   let modelVerified = false;
+  let modelVerification = "pinned-config";
   let engineRefused = null;
 
   if (isFictive) {
@@ -238,6 +239,7 @@ try {
     const headerRegex = /^> build · (\S+)[^\n]*\n?/;
     modelReported = plainStdout.match(headerRegex)?.[1] ?? null;
     modelVerified = expectedModel !== "" && modelReported === expectedModel;
+    modelVerification = "engine-header";
     if (expectedModel !== "" && !modelVerified) {
       console.error(`session: REFUSING silent fallback — the engine reported model "${modelReported ?? "none"}", expected "${expectedModel}". The distribution config was not honored.`);
     }
@@ -265,7 +267,7 @@ try {
       diagnosticsLines.push(line);
     }
     report = stripAnsi(report).trim();
-    modelVerified = expectedModel !== "" && engineRefused === null && report.length > 0;
+    modelVerified = false;
   }
   if (engineRefused) {
     console.error(`session: the engine refused the run: ${engineRefused}`);
@@ -290,6 +292,7 @@ try {
     exit_code: child.status ?? 1,
     model_expected: expectedModel,
     model_reported: modelReported,
+    model_verification: modelVerification,
     report_empty: report.length === 0,
     recorded_at: new Date().toISOString(),
     recorded_at_epoch_ms: Date.now(),
@@ -299,7 +302,8 @@ try {
     if (succeeded) {
       console.log(`session: review result recorded to output/review.md`);
     } else {
-      console.error(`session: no review result recorded (exit ${child.status ?? 1}, model ${modelVerified ? "verified" : "not verified"}, report ${report.length === 0 ? "empty" : "non-empty"}) — see output/result.json and output/diagnostics.log`);
+      const modelNote = isFictive ? `model ${modelVerified ? "verified" : "not verified"}` : "model pinned by the locked config (engine-reported identity unavailable in this format)";
+      console.error(`session: no review result recorded (exit ${child.status ?? 1}, ${modelNote}, report ${report.length === 0 ? "empty" : "non-empty"}) — see output/result.json and output/diagnostics.log`);
     }
   }
 

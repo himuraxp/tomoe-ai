@@ -35,9 +35,20 @@ La clé projet est `nom-empreinte` : le nom du dossier plus l’empreinte SHA-25
 
 ### Statut de la session
 
-Une session n’est réussie que si toutes les conditions sont réunies : processus terminé avec le code 0, modèle rapporté par le moteur **strictement égal** au modèle épinglé (un modèle partageant un préfixe est refusé), rapport non vide, résultat enregistré, statut `success` écrit dans `output/result.json`. L’export n’accepte qu’une session au statut `success`, avec ou sans `--last`.
+Une session n’est réussie que si toutes les conditions sont réunies : processus terminé avec le code 0, aucun refus explicite du moteur, rapport non vide, résultat enregistré, statut `success` écrit en dernier dans `output/result.json` (le rapport est écrit avant la publication du statut ; une session interrompue reste inexportable et ignorée par `--last`). L’export n’accepte qu’une session au statut `success`, avec ou sans `--last`.
 
-Le rapport (`output/review.md`) contient la synthèse métier du moteur : les en-têtes techniques, les diagnostics et les séquences ANSI en sont exclus dès la collecte (ils restent sur le terminal et dans `diagnostics.log`). Le brouillon exporté est l’exact rapport enregistré.
+Le niveau de preuve du modèle épinglé dépend de l’adaptateur :
+
+| Propriété | Adaptateur fictif | Fournisseur réel |
+| --- | --- | --- |
+| Modèle configuré | Vérifié | Vérifié (config verrouillée de la session) |
+| Identifiant rapporté par le moteur | Vérifié strictement (`engine-header`) | Indisponible (`model_reported` : null) |
+| Refus explicite du moteur | Détecté | Détecté (événement `error`) |
+| Modèle effectivement exécuté | Confirmé par l’en-tête simulé | Non confirmé indépendamment (V0) |
+
+Le fictif rapporte son identité en en-tête et tout écart est refusé ; le réel est piloté par la config verrouillée de la session et échoue explicitement sur un modèle indisponible. L’évaluation d’une preuve complémentaire via les métadonnées de session est reportée à TOM-06.
+
+Le rapport (`output/review.md`) contient la synthèse métier du moteur : les en-têtes techniques, les diagnostics et les séquences ANSI en sont exclus dès la collecte (ils restent dans `diagnostics.log`). Le brouillon exporté est l’exact rapport enregistré.
 
 ### Espace de travail
 

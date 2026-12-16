@@ -767,6 +767,10 @@ test("R26 deliverable and demo profile creation are exclusive (no overwrite wind
     assert.notEqual(setup.status, 0, "setup --profile must refuse an existing profile");
     assert.match(setup.stderr, /never overwritten/);
     assert.equal(readFileSync(profileTarget).toString(), "{}", "the existing profile must stay untouched");
+    const concurrentProfile = join(home, "profiles", "raced.json");
+    const raceScript = `const { spawn } = require("node:child_process");const procs = [0,1].map(() => spawn(process.execPath, ${JSON.stringify([SETUP, "--profile", concurrentProfile])}, { cwd: ${JSON.stringify(ROOT)} }));Promise.all(procs.map((p) => new Promise((res) => p.on("exit", (code) => res(code))))).then((codes) => console.log(codes.filter((c) => c === 0).length === 1 ? "RACE-OK" : "RACE-FAIL:" + codes.join(",")));`;
+    const race = spawnSync(process.execPath, ["-e", raceScript], { encoding: "utf8" });
+    assert.match(race.stdout, /RACE-OK/, `concurrent profile creation must yield exactly one winner: ${race.stdout} ${race.stderr}`);
   } finally {
     cleanup(parent);
     cleanup(home);
