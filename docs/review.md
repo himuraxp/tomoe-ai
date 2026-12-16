@@ -9,7 +9,7 @@ tomoe review --repo <projet>
   ├── admission du projet (contenu contrôlé, configs exécutables exclues)
   ├── préparation d’un espace isolé (copie + diff, HOME éphémère)
   ├── session en lecture seule, moteur épinglé par le profil
-  └── enregistrement du résultat (state du projet, hors clone)
+  └── enregistrement du résultat (statut explicite, state du projet, hors clone)
 
 tomoe export --repo <projet> --last
   └── recopie du résultat enregistré dans deliverables_dir du profil
@@ -20,18 +20,28 @@ Les détails d’isolation (admission, HOME éphémère, permissions) sont décr
 
 ## Sessions
 
-Chaque revue réussie est enregistrée dans `~/.tomoe/state/projects/<clé-projet>/sessions/<identifiant>/` :
+Chaque revue est enregistrée dans `~/.tomoe/state/projects/<clé-projet>/sessions/<identifiant>/` :
 
 | Contenu | Rôle |
 | --- | --- |
-| `output/review.md` | Le résultat de la revue |
-| `control/review-meta.json` | Métadonnées (projet, profil, instruction, horodatage) |
+| `output/review.md` | Le rapport de revue (écrit seulement si la session a réussi) |
+| `output/result.json` | Le statut explicite de la session (succès/échec, modèle vérifié, horodatage à la milliseconde) |
+| `output/diagnostics.log` | Les diagnostics du moteur (stderr ; jamais exportés) |
+| `control/review-meta.json` | Métadonnées (projet, profil, instruction, dossier autorisé, horodatage) |
 | `control/admission.json` | La décision d’admission du projet |
 | `control/profile.json` | Le profil réécrit pour la session |
 
 La clé projet est `nom-empreinte` : le nom du dossier plus l’empreinte SHA-256 du **chemin canonique** (les liens symboliques et les chemins relatifs désignent le même projet). Les sessions d’un projet ne sont jamais visibles depuis un autre projet.
 
-L’espace de travail (copie du projet) est purgé après une revue réussie ; il est conservé en cas d’échec, pour le diagnostic.
+### Statut de la session
+
+Une session n’est réussie que si toutes les conditions sont réunies : processus terminé avec le code 0, modèle rapporté par le moteur **strictement égal** au modèle épinglé (un modèle partageant un préfixe est refusé), rapport non vide, résultat enregistré, statut `success` écrit dans `output/result.json`. L’export n’accepte qu’une session au statut `success`, avec ou sans `--last`.
+
+Le rapport (`output/review.md`) contient la synthèse métier du moteur : les en-têtes techniques, les diagnostics et les séquences ANSI en sont exclus dès la collecte (ils restent sur le terminal et dans `diagnostics.log`). Le brouillon exporté est l’exact rapport enregistré.
+
+### Espace de travail
+
+La copie du projet est purgée après la session, en cas de succès comme d’échec ; seuls le statut, les diagnostics et les métadonnées sont conservés. `review --keep-workspace` conserve la copie pour un diagnostic explicite (à effacer après usage).
 
 ## Instruction de revue
 
@@ -39,9 +49,21 @@ Sans `--prompt`, Tomoe utilise l’instruction générique de la distribution (`
 
 ## Export du brouillon
 
-`tomoe export --repo <projet> [--session <id> | --last] [--out <nom>]` recopie le résultat **déjà enregistré** — aucun nouveau tour de moteur. Contraintes :
+`tomoe export --repo <projet> [--session <id> | --last] [--out <nom>]` recopie le résultat **déjà enregistré** — aucun nouveau tour de moteur. Sélection :
 
-- la destination est confinée au projet d’origine (`deliverables_dir` du profil de la session, résolu et vérifié) ;
+| Invocation | Comportement |
+| --- | --- |
+| `--last` | Dernière revue réussie du projet pour le profil `default` |
+| `--last --profile <nom>` | Dernière revue réussie de ce profil |
+| `--session <id>` | Revue explicitement identifiée et réussie (fonctionne sans le fichier profil) |
+| `--last --session <id>` | Refus (sélecteurs contradictoires) |
+
+Le classement repose sur l’horodatage de fin à la milliseconde, avec départage déterministe par l’identifiant de session.
+
+Contraintes de destination :
+
+- sous-répertoire **strict** du projet d’origine (la racine du projet elle-même est refusée) ;
+- identique au dossier autorisé par la revue (vérifié par rapport à l’autorisation enregistrée dans les métadonnées) ;
 - un livrable existant n’est jamais écrasé silencieusement ;
 - le brouillon est un fichier non tracké : Tomoe n’exécute aucun `git add`, `git commit` ou `git push`.
 
@@ -50,16 +72,16 @@ Sans `--prompt`, Tomoe utilise l’instruction générique de la distribution (`
 `examples/fictive-project/` contient un scénario reproductible : un gestionnaire de tâches (baseline commitée) et un patch appliqué sans commit. La référence d’évaluation est dans `expected-review.md`.
 
 ```bash
-node examples/fictive-project/setup.mjs            # imprime le chemin du projet généré
-~/.tomoe/bin/tomoe review --repo <chemin-généré>
-~/.tomoe/bin/tomoe export --repo <chemin-généré> --last
+PROJECT=$(node examples/fictive-project/setup.mjs --profile ~/.tomoe/profiles/default.json | tail -1)
+~/.tomoe/bin/tomoe review --repo "$PROJECT"
+~/.tomoe/bin/tomoe export --repo "$PROJECT" --last
 ```
 
-Avec l’adaptateur `fictive`, le moteur produit une revue déterministe (faits de niveau fichier, sans appel réseau) : deux revues du même diff donnent le même résultat.
+`setup.mjs` crée un dépôt Git indépendant **hors du clone**, commite la baseline avec une identité fictive, applique `changes.patch` sans le committer, crée `deliverables/`, puis prépare le profil de démonstration pointé sur le projet généré (`--profile <chemin>`). Avec l’adaptateur `fictive`, aucune clé, aucune variable d’environnement et aucun appel réseau ne sont nécessaires ; le moteur produit une revue déterministe (faits de niveau fichier) : deux revues du même diff donnent le même résultat.
 
 ## Limites V0
 
-- Un seul profil actif par revue (`--profile`, défaut `default`) ; l’état est par projet, pas partagé.
+- Un profil par revue (`--profile`, défaut `default`) ; l’état est par projet et par profil, pas partagé.
 - Le brouillon exporté remplace le contenu précédent seulement sous un nouveau nom (`--out`) : l’historique est géré par le projet, pas par Tomoe.
 - La revue porte sur les changements non commités des fichiers suivis (`git diff HEAD`) ; les fichiers non suivis ne sont pas envoyés au moteur.
 - La mémoire durable, le navigateur authentifié et la publication automatique sont hors périmètre (plan V0).

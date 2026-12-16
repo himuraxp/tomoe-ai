@@ -141,7 +141,11 @@ try {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(configDir, { recursive: true });
 
-  if (shouldImportStoredAuth(launch)) {
+  const isFictive = profile.provider?.adapter === "fictive";
+
+  if (isFictive) {
+    console.log(`session: fictive adapter — no credentials are read or imported`);
+  } else if (shouldImportStoredAuth(launch)) {
     const homeDir = process.env.HOME && existsSync(process.env.HOME) ? realpathSync(process.env.HOME) : null;
     const realHomeAuth = homeDir ? join(homeDir, ".local/share/opencode/auth.json") : null;
     if (realHomeAuth && existsSync(realHomeAuth)) {
@@ -195,7 +199,6 @@ try {
   }
 
   console.log(`session: ${mode} mode, model pinned to ${runtimeConfig.model ?? "(none)"}, workspace ${workspace}`);
-  const isFictive = profile.provider?.adapter === "fictive";
   let engineCommand;
   let engineArgs;
   if (isFictive) {
@@ -219,24 +222,45 @@ try {
     engineArgs = [];
   }
   const child = spawnSync(engineCommand, [...engineArgs, "run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
-  const engineOutput = `${child.stdout ?? ""}${child.stderr ?? ""}`;
-  process.stdout.write(engineOutput);
+  const stdout = child.stdout ?? "";
+  const stderr = child.stderr ?? "";
+  process.stdout.write(stdout);
+  if (stderr.trim() !== "") process.stderr.write(stderr);
 
-  const expectedHeader = `> build · ${launch?.model_id ?? ""}`;
-  const plainOutput = engineOutput.replace(/\x1b\[[0-9;]*m/g, "");
-  if (launch?.model_id) {
-    const firstHeader = plainOutput.indexOf("> build · ");
-    const headerAuthentic = firstHeader > -1 && plainOutput.startsWith(expectedHeader, firstHeader);
-    if (!headerAuthentic) {
-      const usedModel = (plainOutput.match(/> build · (\S+)/) ?? [])[1] ?? "unknown";
-      throw new SessionRefused(`REFUSING silent fallback — the engine did not report the pinned model "${launch.model_id}" in its boot header (first model header found: "${usedModel}"). The distribution config was not honored.`, 1);
-    }
+  const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  const plainStdout = stripAnsi(stdout);
+  const headerRegex = /^> build · (\S+)[^\n]*\n?/;
+  const expectedModel = launch?.model_id ?? "";
+  const modelReported = stripAnsi(`${stdout}${stderr}`).match(headerRegex)?.[1] ?? null;
+  const modelVerified = expectedModel !== "" && modelReported === expectedModel;
+  if (expectedModel !== "" && !modelVerified) {
+    console.error(`session: REFUSING silent fallback — the engine reported model "${modelReported ?? "none"}", expected "${expectedModel}". The distribution config was not honored.`);
   }
+  const headerInStdout = plainStdout.match(headerRegex);
+  const report = (headerInStdout ? plainStdout.slice(headerInStdout.index + headerInStdout[0].length) : plainStdout).trim();
+  const succeeded = (child.status ?? 1) === 0 && modelVerified && report.length > 0;
+
+  mkdirSync(output, { recursive: true });
+  if (stderr.trim() !== "") {
+    writeFileSync(join(output, "diagnostics.log"), stderr);
+  }
+  writeFileSync(join(output, "result.json"), JSON.stringify({
+    status: succeeded ? "success" : "failed",
+    exit_code: child.status ?? 1,
+    model_expected: expectedModel,
+    model_reported: modelReported,
+    report_empty: report.length === 0,
+    recorded_at: new Date().toISOString(),
+    recorded_at_epoch_ms: Date.now(),
+  }, null, 2) + "\n");
 
   if (mode === "review") {
-    mkdirSync(output, { recursive: true });
-    writeFileSync(join(output, "review.md"), engineOutput);
-    console.log(`session: review result recorded to output/review.md`);
+    if (succeeded) {
+      writeFileSync(join(output, "review.md"), report + "\n");
+      console.log(`session: review result recorded to output/review.md`);
+    } else {
+      console.error(`session: no review result recorded (exit ${child.status ?? 1}, model ${modelVerified ? "verified" : "not verified"}, report ${report.length === 0 ? "empty" : "non-empty"}) — see output/result.json and output/diagnostics.log`);
+    }
   }
 
   if (mode === "export") {
@@ -256,7 +280,11 @@ try {
   if (keepHome) {
     console.log(`session: isolated home kept at ${home}`);
   }
-  exitCode = child.status ?? 1;
+  if (mode === "review" && !succeeded) {
+    exitCode = (child.status ?? 1) !== 0 ? child.status : 1;
+  } else {
+    exitCode = child.status ?? 1;
+  }
 } finally {
   disposeHome();
 }

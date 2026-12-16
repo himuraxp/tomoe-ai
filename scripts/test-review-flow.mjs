@@ -2,7 +2,7 @@
 
 import assert from "node:assert";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -52,9 +52,19 @@ const commitIn = (repo, message) => {
 
 const fresh = (label) => mkdtempSync(join(tmpdir(), `tomoe-review-${label}-`));
 const cleanup = (dir) => rmSync(dir, { recursive: true, force: true });
+const readdirSyncSafe = (dir) => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
 
 const runTomoe = (home, args) =>
   spawnSync(process.execPath, [LAUNCHER, ...args], { encoding: "utf8", env: { ...env, TOMOE_HOME: home } });
+
+const runReviewScript = (scriptRoot, home, args) =>
+  spawnSync(process.execPath, [join(scriptRoot, "scripts", "review.mjs"), ...args], { encoding: "utf8", env: { ...env, TOMOE_HOME: home } });
 
 const sessionsRoot = (home, repo) => {
   const canonical = realpathSync(repo);
@@ -73,7 +83,6 @@ const fakeProject = (label) => {
   const project = join(parent, "demo");
   const setup = spawnSync(process.execPath, [SETUP, "--out", project], { encoding: "utf8", cwd: ROOT });
   assert.equal(setup.status, 0, `setup.mjs failed: ${setup.stderr}`);
-  mkdirSync(join(project, "deliverables"), { recursive: true });
   return { parent, project: realpathSync(project) };
 };
 
@@ -106,6 +115,9 @@ const writeProfile = (home, name, project, deliverables = join(project, "deliver
 const review = (home, project, profileName, extra = []) =>
   runTomoe(home, ["review", "--repo", project, "--profile", profileName, ...extra]);
 
+const resultOf = (home, project, sessionId) =>
+  JSON.parse(readFileSync(join(sessionsRoot(home, project), sessionId, "output", "result.json"), "utf8"));
+
 const metaOf = (home, project, sessionId) =>
   JSON.parse(readFileSync(join(sessionsRoot(home, project), sessionId, "control", "review-meta.json"), "utf8"));
 
@@ -123,7 +135,11 @@ const sourceCopy = (() => {
 const installResult = spawnSync(process.execPath, [INSTALL, "--source", sourceCopy, "--home", installedOnce], { encoding: "utf8", env });
 assert.equal(installResult.status, 0, `installer failed: ${installResult.stderr}`);
 
-test("R01 a review on the fictive project records a session with a review result and no leftover workspace", () => {
+const patchEngine = (repoRoot, body) => {
+  writeFileSync(join(repoRoot, "adapters", "fictive", "engine.mjs"), body);
+};
+
+test("R01 a review on the fictive project records a successful session with a clean report and no leftover workspace", () => {
   const { parent, project } = fakeProject("r01");
   const home = fresh("r01-home");
   try {
@@ -135,12 +151,13 @@ test("R01 a review on the fictive project records a session with a review result
     assert.equal(sessions.length, 1, `expected one session, got ${sessions.length}`);
     const sessionDir = join(sessionsRoot(home, project), sessions[0]);
     assert.ok(existsSync(join(sessionDir, "output", "review.md")), "output/review.md must exist");
+    assert.equal(resultOf(home, project, sessions[0]).status, "success", "the session must record an explicit success status");
     assert.ok(!existsSync(join(sessionDir, "workspace")), "the workspace copy must be purged after a successful review");
     assert.match(result.stdout, new RegExp(sessions[0]), "the session id must be printed");
     const meta = metaOf(home, project, sessions[0]);
     assert.equal(meta.repository, project);
     assert.equal(meta.instruction_source, "generic");
-    assert.ok(meta.project_key.endsWith(meta.project_key.split("-").pop()) && /^[a-z0-9-]+$/.test(meta.project_key), meta.project_key);
+    assert.ok(existsSync(meta.authorized_deliverables_dir), "the authorized deliverables directory must be recorded");
   } finally {
     cleanup(parent);
     cleanup(home);
@@ -159,8 +176,7 @@ test("R02 the generic instruction is the default and --prompt overrides it", () 
     assert.equal(sessions.length, 2);
     const sources = sessions.map((id) => metaOf(home, project, id).instruction_source);
     assert.deepEqual(sources, ["generic", "custom"]);
-    const customMeta = metaOf(home, project, sessions[1]);
-    assert.equal(customMeta.profile_name, "p1");
+    assert.equal(metaOf(home, project, sessions[1]).profile_name, "p1");
   } finally {
     cleanup(parent);
     cleanup(home);
@@ -225,18 +241,20 @@ test("R05 sessions of another project are neither visible nor exportable", () =>
   }
 });
 
-test("R06 export --last writes the deliverable into the project as an untracked file", () => {
+test("R06 export --last writes the recorded report as an untracked deliverable", () => {
   const { parent, project } = fakeProject("r06");
   const home = fresh("r06-home");
   try {
     cpSync(installedOnce, home, { recursive: true });
     writeProfile(home, "p1", project);
     assert.equal(review(home, project, "p1").status, 0);
+    const id = lastSession(home, project);
     const before = spawnSync("git", ["-C", project, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout;
     const result = runTomoe(home, ["export", "--repo", project, "--last", "--profile", "p1"]);
     assert.equal(result.status, 0, `export failed: ${result.stderr}`);
     const deliverable = join(project, "deliverables", "review.md");
     assert.ok(existsSync(deliverable), "the deliverable must exist in the project");
+    assert.equal(readFileSync(deliverable).toString(), readFileSync(join(sessionsRoot(home, project), id, "output", "review.md")).toString());
     const status = spawnSync("git", ["-C", project, "status", "--porcelain"], { encoding: "utf8" }).stdout;
     assert.match(status, /^\?\? deliverables\//m, "the deliverable must be untracked");
     const staged = spawnSync("git", ["-C", project, "diff", "--cached", "--name-only"], { encoding: "utf8" }).stdout;
@@ -269,7 +287,7 @@ test("R07 the export replays the recorded result (no new engine round)", () => {
   }
 });
 
-test("R08 the export destination is confined to the original project even with tampered metadata", () => {
+test("R08 the export destination is confined to the directory authorized by the review", () => {
   const { parent, project } = fakeProject("r08");
   const home = fresh("r08-home");
   try {
@@ -284,8 +302,8 @@ test("R08 the export destination is confined to the original project even with t
     writeFileSync(metaPath, JSON.stringify({ ...meta, deliverables_dir: join(outside, "deliverables") }, null, 2));
     const result = runTomoe(home, ["export", "--repo", project, "--session", id, "--profile", "p1"]);
     assert.notEqual(result.status, 0, "an export destination outside the project must be refused");
-    assert.match(result.stderr, /outside the original project/);
-    assert.equal(readdirSync(join(outside, "deliverables")).length, 0, "nothing may be written outside");
+    assert.match(result.stderr, /strict subdirectory/);
+    assert.equal(readdirSyncSafe(join(outside, "deliverables")).length, 0, "nothing may be written outside");
     cleanup(outside);
   } finally {
     cleanup(parent);
@@ -334,7 +352,7 @@ test("R10 export requires a usable session reference and refuses unknown ids", (
   }
 });
 
-test("R11 the fictive engine is deterministic for the same diff", () => {
+test("R11 the fictive engine is deterministic for the same diff and pins the model", () => {
   const { parent, project } = fakeProject("r11");
   const home = fresh("r11-home");
   try {
@@ -347,8 +365,13 @@ test("R11 the fictive engine is deterministic for the same diff", () => {
     const first = readFileSync(join(sessionsRoot(home, project), sessions[0], "output", "review.md")).toString();
     const second = readFileSync(join(sessionsRoot(home, project), sessions[1], "output", "review.md")).toString();
     assert.equal(first, second, "two reviews of the same diff must produce identical output");
-    assert.match(first, /fictive-model-1/, "the pinned model must appear in the review");
+    for (const id of sessions) {
+      const result = resultOf(home, project, id);
+      assert.equal(result.model_reported, "fictive-model-1", "the pinned model must be verified");
+      assert.equal(result.status, "success");
+    }
     assert.match(first, /tasklist\.mjs/, "the changed file must be reported");
+    assert.doesNotMatch(first, /^> build · /m, "the technical header must not leak into the report");
   } finally {
     cleanup(parent);
     cleanup(home);
@@ -384,7 +407,7 @@ test("R13 a missing or invalid profile is refused with actionable guidance", () 
     const missing = review(home, project, "p1");
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /profiles\/p1\.json/);
-    assert.match(missing.stderr, /validate-profile\.mjs/);
+    assert.match(missing.stderr, /setup\.mjs --profile/);
     mkdirSync(join(home, "profiles"), { recursive: true });
     writeFileSync(join(home, "profiles", "p1.json"), "{ not json");
     const invalid = review(home, project, "p1");
@@ -405,7 +428,7 @@ test("R14 the recorded metadata is complete enough to export without the origina
     assert.equal(review(home, project, "p1").status, 0);
     const id = lastSession(home, project);
     const meta = metaOf(home, project, id);
-    for (const field of ["session_id", "project_key", "repository", "profile_path", "deliverables_dir", "instruction_source", "built_at"]) {
+    for (const field of ["session_id", "project_key", "repository", "profile_path", "deliverables_dir", "authorized_deliverables_dir", "instruction_source", "built_at"]) {
       assert.ok(meta[field], `review-meta must carry ${field}`);
     }
     assert.equal(meta.session_id, id);
@@ -427,13 +450,227 @@ test("R15 the installed distribution ships the review flow and passes --check", 
     for (const path of ["scripts/review.mjs", "scripts/review-instruction.md", "adapters/fictive/engine.mjs"]) {
       assert.ok(existsSync(join(release, path)), `${path} must be managed by the release`);
     }
-    const check = runTomoe(home, ["--check"]);
-    assert.equal(check.status, 0, `--check failed: ${check.stderr}`);
+    assert.equal(runTomoe(home, ["--check"]).status, 0);
     const help = runTomoe(home, ["--help"]);
     assert.equal(help.status, 0);
     assert.match(help.stdout, /tomoe review/);
     assert.match(help.stdout, /tomoe export/);
   } finally {
+    cleanup(home);
+  }
+});
+
+test("R16 a provider failing after a valid header leaves nothing exportable", () => {
+  const dest = fresh("r16-src");
+  const repoRoot = join(dest, "clone");
+  const home = fresh("r16-home");
+  try {
+    cpSync(ROOT, repoRoot, { recursive: true });
+    patchEngine(repoRoot, `process.stdout.write("> build · fictive-model-1\\n");\nprocess.exit(1);\n`);
+    const { project } = fakeProject("r16");
+    writeProfile(home, "p1", project);
+    const result = runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1"]);
+    assert.notEqual(result.status, 0, "a failed engine run must not succeed");
+    const id = lastSession(home, project);
+    assert.ok(id, "the failed session must still be recorded for diagnostics");
+    assert.equal(resultOf(home, project, id).status, "failed", "the explicit status must be failed");
+    assert.ok(!existsSync(join(sessionsRoot(home, project), id, "output", "review.md")), "no review result must be recorded");
+    const last = runReviewScript(repoRoot, home, ["export", "--repo", project, "--last", "--profile", "p1"]);
+    assert.notEqual(last.status, 0, "a failed session must not be exportable");
+    assert.match(last.stderr, /no successful review/);
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(dest);
+    cleanup(home);
+  }
+});
+
+test("R17 an empty or purely technical report is refused as success", () => {
+  const dest = fresh("r17-src");
+  const repoRoot = join(dest, "clone");
+  const home = fresh("r17-home");
+  try {
+    cpSync(ROOT, repoRoot, { recursive: true });
+    patchEngine(repoRoot, `process.stdout.write("> build · fictive-model-1\\n");\n`);
+    const { project } = fakeProject("r17");
+    writeProfile(home, "p1", project);
+    const result = runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1"]);
+    assert.notEqual(result.status, 0, "an empty report must not succeed");
+    const id = lastSession(home, project);
+    assert.equal(resultOf(home, project, id).status, "failed");
+    assert.equal(resultOf(home, project, id).report_empty, true);
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(dest);
+    cleanup(home);
+  }
+});
+
+test("R18 diagnostics stay out of the report and out of the exported draft", () => {
+  const dest = fresh("r18-src");
+  const repoRoot = join(dest, "clone");
+  const home = fresh("r18-home");
+  try {
+    cpSync(ROOT, repoRoot, { recursive: true });
+    patchEngine(repoRoot, [
+      `process.stdout.write("> build · fictive-model-1\\n");`,
+      `process.stdout.write("## Revue\\n\\nRapport métier.\\n");`,
+      `process.stderr.write("warn: engine diagnostics\\n");`,
+    ].join("\n"));
+    const { project } = fakeProject("r18");
+    writeProfile(home, "p1", project);
+    const result = runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1"]);
+    assert.equal(result.status, 0, `review failed: ${result.stderr}`);
+    const id = lastSession(home, project);
+    const report = readFileSync(join(sessionsRoot(home, project), id, "output", "review.md")).toString();
+    assert.match(report, /Rapport métier/);
+    assert.doesNotMatch(report, /> build · /, "the engine header must not leak into the report");
+    assert.doesNotMatch(report, /engine diagnostics/, "stderr diagnostics must not leak into the report");
+    assert.equal(readFileSync(join(sessionsRoot(home, project), id, "output", "diagnostics.log")).toString(), "warn: engine diagnostics\n");
+    assert.equal(runReviewScript(repoRoot, home, ["export", "--repo", project, "--last", "--profile", "p1", "--out", "r18.md"]).status, 0);
+    assert.equal(readFileSync(join(project, "deliverables", "r18.md")).toString(), report, "the exported draft must be exactly the recorded report");
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(dest);
+    cleanup(home);
+  }
+});
+
+test("R19 the README quickstart works from a fresh home with no keys and no network", () => {
+  const home = fresh("r19-home");
+  const parent = fresh("r19-proj");
+  try {
+    const install = spawnSync(process.execPath, [INSTALL, "--source", sourceCopy, "--home", home], { encoding: "utf8", env });
+    assert.equal(install.status, 0, `installer failed: ${install.stderr}`);
+    const setup = spawnSync(process.execPath, [SETUP, "--profile", join(home, "profiles", "default.json")], {
+      encoding: "utf8", cwd: sourceCopy, env: { ...process.env, HOME: home },
+    });
+    assert.equal(setup.status, 0, `setup --profile failed: ${setup.stderr}`);
+    const project = setup.stdout.trim().split("\n").at(-1);
+    assert.match(setup.stdout, /profile:/, "setup must report the prepared profile");
+    const review = spawnSync(process.execPath, [LAUNCHER, "review", "--repo", project], {
+      encoding: "utf8", env: { ...env, TOMOE_HOME: home, HOME: home },
+    });
+    assert.equal(review.status, 0, `review failed: ${review.stderr}`);
+    const exported = spawnSync(process.execPath, [LAUNCHER, "export", "--repo", project, "--last"], {
+      encoding: "utf8", env: { ...env, TOMOE_HOME: home, HOME: home },
+    });
+    assert.equal(exported.status, 0, `export failed: ${exported.stderr}`);
+    assert.ok(existsSync(join(project, "deliverables", "review.md")), "the draft must be written");
+  } finally {
+    cleanup(home);
+    cleanup(parent);
+  }
+});
+
+test("R20 --last selects the successful review of the requested profile", () => {
+  const { parent, project } = fakeProject("r20");
+  const home = fresh("r20-home");
+  try {
+    cpSync(installedOnce, home, { recursive: true });
+    writeProfile(home, "pa", project);
+    writeProfile(home, "pb", project);
+    assert.equal(review(home, project, "pa").status, 0);
+    assert.equal(review(home, project, "pb", ["--prompt", "from-pb"]).status, 0);
+    const fromA = runTomoe(home, ["export", "--repo", project, "--last", "--profile", "pa", "--out", "a.md"]);
+    assert.equal(fromA.status, 0, `export for pa failed: ${fromA.stderr}`);
+    assert.doesNotMatch(readFileSync(join(project, "deliverables", "a.md")).toString(), /from-pb/, "profile pa must not export pb's review");
+    const fromB = runTomoe(home, ["export", "--repo", project, "--last", "--profile", "pb", "--out", "b.md"]);
+    assert.equal(fromB.status, 0, `export for pb failed: ${fromB.stderr}`);
+    assert.match(readFileSync(join(project, "deliverables", "b.md")).toString(), /from-pb/, "profile pb must export its own review");
+    const none = runTomoe(home, ["export", "--repo", project, "--last", "--profile", "ghost"]);
+    assert.notEqual(none.status, 0);
+    assert.match(none.stderr, /no successful review/);
+  } finally {
+    cleanup(parent);
+    cleanup(home);
+  }
+});
+
+test("R21 --last picks the most recent successful review even for close runs", () => {
+  const { parent, project } = fakeProject("r21");
+  const home = fresh("r21-home");
+  try {
+    cpSync(installedOnce, home, { recursive: true });
+    writeProfile(home, "p1", project);
+    assert.equal(review(home, project, "p1").status, 0);
+    assert.equal(review(home, project, "p1", ["--prompt", "second-round"]).status, 0);
+    const sessions = sessionsOf(home, project);
+    assert.equal(sessions.length, 2);
+    assert.ok(sessions[0] < sessions[1], "session ids must sort chronologically");
+    assert.equal(runTomoe(home, ["export", "--repo", project, "--last", "--profile", "p1", "--out", "last.md"]).status, 0);
+    assert.match(readFileSync(join(project, "deliverables", "last.md")).toString(), /second-round/, "--last must select the latest review");
+  } finally {
+    cleanup(parent);
+    cleanup(home);
+  }
+});
+
+test("R22 the root of the project and a tampered inner directory are refused as export destinations", () => {
+  const { parent, project } = fakeProject("r22");
+  const home = fresh("r22-home");
+  try {
+    cpSync(installedOnce, home, { recursive: true });
+    writeProfile(home, "p1", project);
+    assert.equal(review(home, project, "p1").status, 0);
+    const id = lastSession(home, project);
+    const metaPath = join(sessionsRoot(home, project), id, "control", "review-meta.json");
+    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    writeFileSync(metaPath, JSON.stringify({ ...meta, deliverables_dir: project }, null, 2));
+    const root = runTomoe(home, ["export", "--repo", project, "--session", id, "--profile", "p1"]);
+    assert.notEqual(root.status, 0, "exporting to the project root itself must be refused");
+    assert.match(root.stderr, /strict subdirectory/);
+    writeFileSync(metaPath, JSON.stringify({ ...meta, deliverables_dir: join(project, "src") }, null, 2));
+    const inner = runTomoe(home, ["export", "--repo", project, "--session", id, "--profile", "p1"]);
+    assert.notEqual(inner.status, 0, "an inner directory other than the authorized one must be refused");
+    assert.match(inner.stderr, /not the directory authorized/);
+  } finally {
+    cleanup(parent);
+    cleanup(home);
+  }
+});
+
+test("R23 the workspace copy is purged after a failed session unless explicitly kept", () => {
+  const dest = fresh("r23-src");
+  const repoRoot = join(dest, "clone");
+  const home = fresh("r23-home");
+  try {
+    cpSync(ROOT, repoRoot, { recursive: true });
+    patchEngine(repoRoot, `process.stdout.write("> build · fictive-model-1\\n");\nprocess.exit(1);\n`);
+    const { project } = fakeProject("r23");
+    writeProfile(home, "p1", project);
+    assert.notEqual(runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1"]).status, 0);
+    const id = lastSession(home, project);
+    assert.ok(!existsSync(join(sessionsRoot(home, project), id, "workspace")), "the workspace must be purged by default after a failure");
+    assert.notEqual(runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1", "--keep-workspace"]).status, 0);
+    const kept = lastSession(home, project);
+    assert.ok(existsSync(join(sessionsRoot(home, project), kept, "workspace")), "--keep-workspace must keep the copy");
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(dest);
+    cleanup(home);
+  }
+});
+
+test("R24 a model sharing only the expected prefix is refused (exact model identity)", () => {
+  const dest = fresh("r24-src");
+  const repoRoot = join(dest, "clone");
+  const home = fresh("r24-home");
+  try {
+    cpSync(ROOT, repoRoot, { recursive: true });
+    patchEngine(repoRoot, `process.stdout.write("> build · fictive-model-10\\n");\nprocess.stdout.write("## Revue\\n\\nRapport.\\n");\n`);
+    const { project } = fakeProject("r24");
+    writeProfile(home, "p1", project);
+    const result = runReviewScript(repoRoot, home, ["review", "--repo", project, "--profile", "p1"]);
+    assert.notEqual(result.status, 0, "a prefix-sharing model must be refused");
+    const id = lastSession(home, project);
+    const sessionResult = resultOf(home, project, id);
+    assert.equal(sessionResult.status, "failed");
+    assert.equal(sessionResult.model_reported, "fictive-model-10");
+    assert.equal(sessionResult.model_expected, "fictive-model-1");
+    cleanup(project.split("/").slice(0, -1).join("/"));
+  } finally {
+    cleanup(dest);
     cleanup(home);
   }
 });

@@ -46,8 +46,8 @@ function git(repo, gitArgs) {
 function usage() {
   process.stderr.write([
     "usage:",
-    "  tomoe review --repo <path> [--prompt <text>] [--profile <name>]    review the uncommitted changes of a project",
-    "  tomoe export --repo <path> [--session <id> | --last] [--out <name>] save the reviewed result into the project",
+    "  tomoe review --repo <path> [--prompt <text>] [--profile <name>] [--keep-workspace]   review the uncommitted changes of a project",
+    "  tomoe export --repo <path> [--session <id> | --last] [--profile <name>] [--out <name>]   save the recorded review into the project",
     "",
     "examples:",
     "  tomoe review --repo ./my-project",
@@ -58,8 +58,9 @@ function usage() {
     "  --profile <name>    profile stored in <home>/profiles/<name>.json (default: default)",
     "  --prompt <text>     instruction for the review (default: the generic review instruction)",
     "  --session <id>      export a specific recorded review of this project",
-    "  --last              export the most recent successful review of this project",
+    "  --last              export the most recent successful review of this project and profile",
     "  --out <name>        file name written into the profile deliverables directory (default: review.md)",
+    "  --keep-workspace    keep the workspace copy after the session (diagnostics; purged by default)",
   ].join("\n") + "\n");
   process.exit(2);
 }
@@ -85,8 +86,7 @@ function resolveProfile() {
     console.error(`review: no profile "${name}" at ${profilePath}`);
     console.error(`review: create one, for example:`);
     console.error(`review:   mkdir -p ${join(home, "profiles")}`);
-    console.error(`review:   cp examples/profiles/profile-alpha.json ${profilePath}`);
-    console.error(`review:   edit provider (adapter, model, launch) and workdir, then run: validate-profile.mjs ${profilePath} --check-secrets`);
+    console.error(`review:   node examples/fictive-project/setup.mjs --profile ${profilePath}`);
     process.exit(2);
   }
   let profile;
@@ -113,11 +113,38 @@ function resolveInstruction() {
   return { text: readFileSync(instructionPath, "utf8").trim(), source: "generic" };
 }
 
+function readJson(path, refuseMessage) {
+  if (!existsSync(path)) refuse(refuseMessage);
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    refuse(`${path}: invalid JSON`);
+  }
+}
+
+function sessionSucceeded(sessionDir) {
+  const result = readJson(join(sessionDir, "output", "result.json"), `${sessionDir}: not a completed review (missing output/result.json)`);
+  return result.status === "success";
+}
+
+function purgeWorkspace(sessionDir) {
+  if (hasFlag("--keep-workspace")) {
+    console.log(`review: workspace copy kept for diagnostics at ${join(sessionDir, "workspace")} (delete it when done)`);
+    return;
+  }
+  rmSync(join(sessionDir, "workspace"), { recursive: true, force: true });
+}
+
 function doReview() {
   const repo = resolveRepo();
   if (!repo) usage();
   const { name, path: profilePath, profile } = resolveProfile();
   const instruction = resolveInstruction();
+
+  const deliverables = resolve(profile.deliverables_dir);
+  if (!existsSync(deliverables)) {
+    refuse(`the profile deliverables directory does not exist: ${deliverables} — create it before reviewing (the export destination is prepared up front)`);
+  }
 
   const diff = git(repo, ["diff", "HEAD"]);
   if (diff.trim() === "") {
@@ -125,7 +152,7 @@ function doReview() {
     process.exit(0);
   }
 
-  const sessionId = `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}-${Math.random().toString(16).slice(2, 10)}`;
+  const sessionId = `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}-${Math.random().toString(16).slice(2, 8)}`;
   const sessionDir = join(sessionsRootOf(repo), sessionId);
   if (existsSync(sessionDir)) refuse(`${sessionDir}: session id collision (retry)`);
 
@@ -138,7 +165,8 @@ function doReview() {
     repository: repo,
     profile_name: name,
     profile_path: profilePath,
-    deliverables_dir: profile.deliverables_dir,
+    deliverables_dir: deliverables,
+    authorized_deliverables_dir: realpathSync(deliverables),
     instruction_source: instruction.source,
     built_by: "scripts/review.mjs",
     built_at: new Date().toISOString(),
@@ -146,16 +174,19 @@ function doReview() {
 
   const session = spawnSync(process.execPath, [join(here, "session.mjs"), "--session", sessionDir, "--mode", "review", "--prompt", instruction.text], { stdio: "inherit" });
   if (session.status !== 0) {
-    console.error(`review: session failed (exit ${session.status}) — no result is recorded as successful; the workspace copy is kept under ${join(sessionDir, "workspace")} for diagnosis`);
+    purgeWorkspace(sessionDir);
+    console.error(`review: session failed (exit ${session.status}) — no exportable result was recorded; diagnostics are kept under ${join(sessionDir, "output")}`);
     process.exit(session.status ?? 1);
   }
+  if (!sessionSucceeded(sessionDir)) {
+    purgeWorkspace(sessionDir);
+    console.error(`review: the session did not reach a usable result (see output/result.json)`);
+    process.exit(1);
+  }
 
-  const recorded = join(sessionDir, "output", "review.md");
-  if (!existsSync(recorded)) refuse(`the session did not record a review result (${recorded})`);
-
-  rmSync(join(sessionDir, "workspace"), { recursive: true, force: true });
+  purgeWorkspace(sessionDir);
   console.log(`review: session ${sessionId} recorded for ${repo}`);
-  console.log(`review: export the result with: tomoe export --repo ${repo} --last`);
+  console.log(`review: export the result with: tomoe export --repo ${repo} --last --profile ${name}`);
   process.exit(0);
 }
 
@@ -171,18 +202,32 @@ function findSession(sessionId) {
 }
 
 function resolveExportSession(repo) {
-  const sessionsRoot = join(home, "state", "projects", projectKeyOf(repo), "sessions");
+  if (hasFlag("--last") && flag("--session")) {
+    refuse("--last and --session are mutually exclusive (the selector must be unambiguous)");
+  }
+  const sessionsRoot = sessionsRootOf(repo);
   if (hasFlag("--last")) {
+    const wantedProfile = basename(flag("--profile") ?? "default");
     if (!existsSync(sessionsRoot)) refuse(`no recorded review for this project (run: tomoe review --repo ${repo})`);
-    const entries = readdirSync(sessionsRoot).filter((entry) => statSync(join(sessionsRoot, entry)).isDirectory()).sort().reverse();
-    for (const entry of entries) {
-      if (existsSync(join(sessionsRoot, entry, "output", "review.md"))) return join(sessionsRoot, entry);
+    const candidates = [];
+    for (const entry of readdirSync(sessionsRoot).filter((entry) => statSync(join(sessionsRoot, entry)).isDirectory())) {
+      const dir = join(sessionsRoot, entry);
+      const meta = readJson(join(dir, "control", "review-meta.json"), `${dir}: not a recorded review (missing control/review-meta.json)`);
+      if (meta.profile_name !== wantedProfile) continue;
+      if (!sessionSucceeded(dir)) continue;
+      candidates.push({ dir, id: entry, epochMs: Number(readJson(join(dir, "output", "result.json"), `${dir}: no completion record`).recorded_at_epoch_ms ?? 0) });
     }
-    refuse(`no successful review to export for this project`);
+    if (candidates.length === 0) refuse(`no successful review to export for profile "${wantedProfile}"`);
+    candidates.sort((a, b) => b.epochMs - a.epochMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    return candidates[0].dir;
   }
   const sessionId = flag("--session");
   if (!sessionId) usage();
-  return findSession(sessionId);
+  const dir = findSession(sessionId);
+  if (!sessionSucceeded(dir)) {
+    refuse(`session "${sessionId}" did not reach a usable result (see its output/result.json) — only successful reviews are exportable`);
+  }
+  return dir;
 }
 
 function doExport() {
@@ -190,13 +235,7 @@ function doExport() {
   if (!repo) usage();
   const sessionDir = resolveExportSession(repo);
   const metaPath = join(sessionDir, "control", "review-meta.json");
-  if (!existsSync(metaPath)) refuse(`${sessionDir}: not a recorded review (missing control/review-meta.json)`);
-  let meta;
-  try {
-    meta = JSON.parse(readFileSync(metaPath, "utf8"));
-  } catch {
-    refuse(`${metaPath}: invalid review metadata`);
-  }
+  const meta = readJson(metaPath, `${sessionDir}: not a recorded review (missing control/review-meta.json)`);
   if (meta.repository !== repo) {
     refuse(`this session belongs to ${meta.repository} — the export destination is confined to the original project`);
   }
@@ -204,11 +243,21 @@ function doExport() {
   if (!existsSync(resultPath)) refuse(`${sessionDir}: no successful review result to export`);
 
   const deliverables = meta.deliverables_dir;
-  if (!deliverables || !isAbsolute(deliverables)) refuse(`the recorded profile has no usable deliverables directory`);
-  if (!existsSync(deliverables)) refuse(`the profile deliverables directory does not exist: ${deliverables}`);
+  const authorized = meta.authorized_deliverables_dir;
+  if (!deliverables || !isAbsolute(deliverables) || !authorized || !isAbsolute(authorized)) {
+    refuse(`the recorded review has no usable deliverables directory`);
+  }
+  if (!existsSync(deliverables)) refuse(`the recorded deliverables directory does not exist: ${deliverables}`);
   const realDeliverables = realpathSync(deliverables);
-  if (realDeliverables !== repo && !realDeliverables.startsWith(repo + "/")) {
-    refuse(`the profile deliverables directory resolves outside the original project: ${realDeliverables}`);
+  const realAuthorized = realpathSync(authorized);
+  if (realAuthorized !== repo && !realAuthorized.startsWith(repo + "/")) {
+    refuse(`the directory authorized by the review resolves outside the original project: ${realAuthorized}`);
+  }
+  if (realDeliverables === repo || !realDeliverables.startsWith(repo + "/")) {
+    refuse(`the export destination must be a strict subdirectory of the original project: ${realDeliverables}`);
+  }
+  if (realDeliverables !== realAuthorized) {
+    refuse(`the export destination ${realDeliverables} is not the directory authorized by the review (${realAuthorized})`);
   }
 
   const outName = flag("--out") ?? "review.md";

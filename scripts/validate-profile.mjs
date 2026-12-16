@@ -84,7 +84,7 @@ function validateProfile(profile, errors) {
         checkString(runtime, "npm", { maxLength: 128 }, errors);
         checkString(runtime, "base_url_env", { maxLength: 64, pattern: /^[A-Z][A-Z0-9_]*$/ }, errors);
         checkString(runtime, "api_key_env", { maxLength: 64, pattern: /^[A-Z][A-Z0-9_]*$/ }, errors);
-      } else {
+      } else if (profile.provider.adapter !== "fictive") {
         errors.add("provider.launch.runtime", "is required: the engine silently ignores an undeclared provider, so the runtime driver and its environment references must be pinned");
       }
     } else if (profile.provider.launch !== undefined) {
@@ -118,7 +118,9 @@ function validateProfile(profile, errors) {
   }
 
   if (isObj(profile.secrets)) {
-    if (Object.keys(profile.secrets).length === 0) errors.add("secrets", "must define at least one secret reference");
+    if (Object.keys(profile.secrets).length === 0 && profile.provider?.adapter !== "fictive") {
+      errors.add("secrets", "must define at least one secret reference");
+    }
     for (const [key, secret] of Object.entries(profile.secrets)) {
       if (!/^[a-z][a-z0-9_]*$/.test(key)) { errors.add(`secrets.${key}`, "invalid secret key"); continue; }
       if (!isObj(secret)) { errors.add(`secrets.${key}`, "must be an object"); continue; }

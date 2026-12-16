@@ -8,30 +8,34 @@ Le projet est en phase de conception. Le [plan de la V0](docs/plan.md) décrit l
 
 Tomoe examine les changements non commités d’un projet et produit une synthèse dans un espace de travail isolé. Le brouillon n’est écrit dans le projet que sur une demande explicite, jamais commité par Tomoe.
 
-### 1. Installer
+### Démarrage fictif (sans clé, sans réseau)
+
+Ces commandes fonctionnent depuis un environnement vierge : le profil de démonstration utilise l’adaptateur fictif, qui ne lit aucune clé et n’appelle aucun service.
 
 ```bash
 node scripts/install.mjs --source <clone de tomoe-ai> --home ~/.tomoe
-~/.tomoe/bin/tomoe --check
+PROJECT=$(node examples/fictive-project/setup.mjs --profile ~/.tomoe/profiles/default.json | tail -1)
+~/.tomoe/bin/tomoe review --repo "$PROJECT"
+~/.tomoe/bin/tomoe export --repo "$PROJECT" --last
 ```
 
-### 2. Créer un profil
+`setup.mjs` génère le projet fictif hors du clone et prépare le profil `default` (chemins du projet inclus). La revue enregistre une session ; l’export écrit le brouillon dans `deliverables/` du projet. Vérifier : `git -C "$PROJECT" status --porcelain` montre `?? deliverables/` (fichier non suivi, index et HEAD inchangés).
 
-Un profil décrit le fournisseur, le modèle, les chemins et les capacités. `~/.tomoe/profiles/<nom>.json` :
+### Utiliser un projet réel
+
+Un profil décrit le fournisseur, le modèle, les chemins et les capacités :
 
 ```bash
 mkdir -p ~/.tomoe/profiles
-cp examples/profiles/profile-alpha.json ~/.tomoe/profiles/default.json
+cp examples/profiles/profile-alpha.json ~/.tomoe/profiles/mon-projet.json
 ```
 
-Éditer `workdir` (le projet à examiner) et `deliverables_dir` (le dossier du projet où Tomoe a le droit d’écrire). L’adaptateur `fictive` permet de tester le parcours complet sans réseau ni clé.
-
-### 3. Examiner et exporter
+Éditer `workdir`, `deliverables_dir` et le bloc `provider` (adaptateur, modèle, `launch`). L’adaptateur `openai-compatible` exige un `launch.runtime` et au moins une référence de secret (`env`) ; l’adaptateur `fictive` n’exige ni l’un ni l’autre. Puis :
 
 ```bash
-~/.tomoe/bin/tomoe review --repo ./mon-projet            # instruction générique
-~/.tomoe/bin/tomoe review --repo ./mon-projet --prompt "Analyse les risques de régression"
-~/.tomoe/bin/tomoe export --repo ./mon-projet --last     # écrit le brouillon dans deliverables_dir
+~/.tomoe/bin/tomoe review --repo ./mon-projet --profile mon-projet
+~/.tomoe/bin/tomoe review --repo ./mon-projet --profile mon-projet --prompt "Analyse les risques de régression"
+~/.tomoe/bin/tomoe export --repo ./mon-projet --last --profile mon-projet
 ```
 
-`review` prépare un espace isolé, y exécute la session et enregistre le résultat ; `export` recopie le résultat enregistré dans le projet. Le détail du parcours est décrit dans [docs/review.md](docs/review.md), avec un scénario fictif reproductible (`examples/fictive-project/`).
+Le détail du parcours est décrit dans [docs/review.md](docs/review.md), avec le scénario fictif reproductible (`examples/fictive-project/`).

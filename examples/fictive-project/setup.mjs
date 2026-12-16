@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +29,13 @@ if (outIndex > -1) {
   out = mkdtempSync(join(tmpdir(), "fictive-project-"));
 }
 
+const profileIndex = process.argv.indexOf("--profile");
+if (profileIndex > -1 && process.argv[profileIndex + 1] === undefined) {
+  console.error("usage: setup.mjs [--out <dir>] [--profile <profile.json>]");
+  process.exit(2);
+}
+const profileTarget = profileIndex > -1 ? resolve(process.argv[profileIndex + 1]) : null;
+
 try {
   cpSync(join(here, "baseline"), out, { recursive: true });
 } catch (error) {
@@ -48,4 +55,28 @@ if (status === "") {
   process.exit(1);
 }
 
-console.log(out);
+const project = realpathSync(out);
+mkdirSync(join(project, "deliverables"), { recursive: true });
+
+if (profileTarget) {
+  mkdirSync(dirname(profileTarget), { recursive: true });
+  const profile = {
+    schema_version: "1.0.0",
+    name: basename(profileTarget, ".json"),
+    language: "en",
+    provider: {
+      adapter: "fictive",
+      model: "fictive-model-1",
+      base_url: "https://fictive.example/api",
+      launch: { provider_id: "fictive", model_id: "fictive-model-1" },
+    },
+    workdir: project,
+    deliverables_dir: join(project, "deliverables"),
+    capabilities: { filesystem_read: "project", filesystem_write: "explicit", shell: "deny", network: "provider-only", mcp: "off", plugins: "off", share: "off" },
+    secrets: {},
+  };
+  writeFileSync(profileTarget, JSON.stringify(profile, null, 2) + "\n");
+  console.log(`profile: ${profileTarget}`);
+}
+
+console.log(project);
