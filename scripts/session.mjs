@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, lstatSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { validateProfileDocument, checkSecretsResolved, assertNoSecretValue } from "./validate-profile.mjs";
+import { distributionConfig } from "./generate-config.mjs";
+import { findWorkspaceViolations, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "./admission.mjs";
+
+class SessionRefused extends Error {
+  constructor(message, code = 2) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function usage() {
+  console.error("usage: session.mjs --session <dir> --mode <review|export> --prompt <text> [--seed-state <file>] [--keep-home]");
+  process.exit(2);
+}
+
+const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i > -1 ? process.argv[i + 1] : null;
+};
+const VALUE_FLAGS = new Set(["--session", "--mode", "--prompt", "--seed-state"]);
+const valuePositions = new Set();
+for (let i = 2; i < process.argv.length; i++) {
+  if (VALUE_FLAGS.has(process.argv[i])) valuePositions.add(i + 1);
+}
+const sessionDir = arg("--session") ? resolve(arg("--session")) : null;
+const mode = arg("--mode");
+const prompt = arg("--prompt");
+const seedState = arg("--seed-state");
+const keepHome = process.argv.some((token, i) => token === "--keep-home" && !valuePositions.has(i));
+
+if (!sessionDir || !mode || !prompt) usage();
+if (mode !== "review" && mode !== "export") {
+  throw new SessionRefused(`unknown mode "${mode}" (review = read-only by default, export = explicit deliverable write)`);
+}
+if (prompt.startsWith("-")) {
+  throw new SessionRefused("prompt must not look like an option (no CLI flags are passed through to the engine)");
+}
+
+const control = join(sessionDir, "control");
+const workspace = join(sessionDir, "workspace");
+const output = join(sessionDir, "output");
+const admissionPath = join(control, "admission.json");
+const profilePath = join(control, "profile.json");
+
+const rootViolations = verifySessionRoots(sessionDir, { control, workspace, output });
+if (rootViolations.length > 0) {
+  console.error(`${sessionDir}: session roots are not physically in place at launch:`);
+  for (const violation of rootViolations) console.error(`  ${violation}`);
+  process.exit(2);
+}
+
+if (!existsSync(admissionPath) || !existsSync(profilePath)) {
+  throw new SessionRefused(`${sessionDir}: not a prepared session (missing control/admission.json) — run scripts/prepare-workspace.mjs first`);
+}
+
+let admission;
+try {
+  admission = JSON.parse(readFileSync(admissionPath, "utf8"));
+} catch {
+  throw new SessionRefused(`${admissionPath}: invalid admission record`);
+}
+if (admission.built_by !== "scripts/prepare-workspace.mjs") {
+  throw new SessionRefused(`${admissionPath}: admission record was not produced by scripts/prepare-workspace.mjs`);
+}
+if (admission.uncontrolled_content_refused?.length > 0 || admission.workspace_dir !== "workspace" || admission.control_dir !== "control") {
+  throw new SessionRefused(`${admissionPath}: admission conditions are no longer satisfied`);
+}
+
+let profile;
+try {
+  profile = JSON.parse(readFileSync(profilePath, "utf8"));
+} catch {
+  throw new SessionRefused(`${profilePath}: invalid profile`);
+}
+const validated = validateProfileDocument(profile);
+for (const message of validated.errors) console.error(`${profilePath}: ${message}`);
+if (!validated.valid) process.exit(1);
+if (resolve(profile.workdir) !== resolve(workspace)) {
+  throw new SessionRefused(`${profilePath}: profile workdir does not match the prepared workspace`);
+}
+
+const violations = findWorkspaceViolations(workspace);
+if (violations.length > 0) {
+  console.error(`${workspace}: admission re-check failed at launch:`);
+  for (const violation of violations) console.error(`  ${violation}`);
+  process.exit(2);
+}
+
+const missing = checkSecretsResolved(profile);
+for (const entry of missing) {
+  console.error(`${profilePath}: secret for ${entry.key} is not resolved (missing environment variable ${entry.ref})`);
+}
+if (missing.length > 0) process.exit(1);
+
+const launch = profile.provider?.launch;
+if (!launch) {
+  throw new SessionRefused(`${profilePath}: no provider.launch — a session cannot run without a pinned provider (a fictive-adapter profile never launches a session)`);
+}
+const runtimeRefs = launch?.runtime ? [launch.runtime.base_url_env, launch.runtime.api_key_env] : [];
+for (const ref of runtimeRefs) {
+  if (!(ref in process.env)) {
+    console.error(`${profilePath}: runtime reference ${ref} is not resolved (missing environment variable)`);
+    process.exit(1);
+  }
+}
+
+for (const [key, secret] of Object.entries(profile.secrets ?? {})) {
+  if (secret && secret.source === "keyring") {
+    console.error(`${profilePath}: secret "${key}" uses keyring, which is not resolvable in V0; use "env"`);
+    process.exit(1);
+  }
+}
+
+for (const name of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"]) {
+  if (name in process.env) {
+    console.error(`session: ignoring ambient override ${name}`);
+  }
+}
+
+let exitCode = 0;
+let homeDisposed = false;
+const home = mkdtempSync(join(tmpdir(), "tomoe-session-home-"));
+const disposeHome = () => {
+  if (!homeDisposed && !keepHome) {
+    rmSync(home, { recursive: true, force: true });
+  }
+  homeDisposed = true;
+};
+
+try {
+  const dataDir = join(home, ".local/share/opencode");
+  const configDir = join(home, ".config/opencode");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+
+  if (shouldImportStoredAuth(launch)) {
+    const homeDir = process.env.HOME && existsSync(process.env.HOME) ? realpathSync(process.env.HOME) : null;
+    const realHomeAuth = homeDir ? join(homeDir, ".local/share/opencode/auth.json") : null;
+    if (realHomeAuth && existsSync(realHomeAuth)) {
+      let authDocument = null;
+      try {
+        authDocument = JSON.parse(readFileSync(realHomeAuth, "utf8"));
+      } catch {
+        console.error("session: ambient auth.json is unreadable — continuing without stored credentials");
+      }
+      const selected = selectAuthEntries(authDocument, launch.provider_id);
+      if (selected) {
+        writeFileSync(join(dataDir, "auth.json"), JSON.stringify(selected, null, 2) + "\n");
+        console.log(`session: auth narrowed to the selected provider "${launch.provider_id}"`);
+      }
+    }
+  } else {
+    console.log(`session: provider configured by environment references — no stored credentials are imported`);
+  }
+
+  if (seedState) {
+    if (!existsSync(seedState)) {
+      throw new SessionRefused(`${seedState}: seed-state file is missing`);
+    }
+    cpSync(seedState, join(dataDir, "seeded-state.txt"));
+  }
+
+  const runtimeConfig = distributionConfig(profile, { readOnly: mode === "review" });
+  const runtimePath = join(configDir, "opencode.json");
+  const runtimeContents = JSON.stringify(runtimeConfig, null, 2) + "\n";
+  try {
+    assertNoSecretValue(profile, runtimeContents, process.env, runtimeRefs);
+  } catch {
+    throw new SessionRefused("a resolved secret value leaked into the runtime config", 1);
+  }
+  writeFileSync(runtimePath, runtimeContents);
+
+  const childEnv = {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    TERM: process.env.TERM ?? "dumb",
+  };
+  for (const [key, secret] of Object.entries(profile.secrets ?? {})) {
+    if (secret.source === "env" && process.env[secret.ref] !== undefined) {
+      childEnv[secret.ref] = process.env[secret.ref];
+    }
+  }
+  for (const ref of runtimeRefs) {
+    childEnv[ref] = process.env[ref];
+  }
+
+  console.log(`session: ${mode} mode, model pinned to ${runtimeConfig.model ?? "(none)"}, workspace ${workspace}`);
+  const child = spawnSync("opencode", ["run", prompt], { cwd: workspace, env: childEnv, encoding: "utf8" });
+  const engineOutput = `${child.stdout ?? ""}${child.stderr ?? ""}`;
+  process.stdout.write(engineOutput);
+
+  const expectedHeader = `> build · ${launch?.model_id ?? ""}`;
+  const plainOutput = engineOutput.replace(/\x1b\[[0-9;]*m/g, "");
+  if (launch?.model_id) {
+    const firstHeader = plainOutput.indexOf("> build · ");
+    const headerAuthentic = firstHeader > -1 && plainOutput.startsWith(expectedHeader, firstHeader);
+    if (!headerAuthentic) {
+      const usedModel = (plainOutput.match(/> build · (\S+)/) ?? [])[1] ?? "unknown";
+      throw new SessionRefused(`REFUSING silent fallback — the engine did not report the pinned model "${launch.model_id}" in its boot header (first model header found: "${usedModel}"). The distribution config was not honored.`, 1);
+    }
+  }
+
+  if (mode === "export") {
+    const deliverables = resolve(profile.deliverables_dir);
+    if (existsSync(deliverables)) {
+      for (const entry of readdirSync(deliverables)) {
+        const source = join(deliverables, entry);
+        if (lstatSync(source).isFile()) {
+          mkdirSync(output, { recursive: true });
+          cpSync(source, join(output, entry));
+          console.log(`session: exported ${entry} to output/`);
+        }
+      }
+    }
+  }
+
+  if (keepHome) {
+    console.log(`session: isolated home kept at ${home}`);
+  }
+  exitCode = child.status ?? 1;
+} finally {
+  disposeHome();
+}
+
+process.exit(exitCode);

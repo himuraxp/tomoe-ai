@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { validateProfileDocument, checkSecretsResolved } from "../scripts/validate-profile.mjs";
+import { findWorkspaceViolations, isExcludedRuntimeConfig, selectAuthEntries, shouldImportStoredAuth, verifySessionRoots } from "../scripts/admission.mjs";
 import { createAdapter } from "../adapters/fictive/index.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -29,9 +30,10 @@ test("profile-alpha validates", () => {
   assert.equal(result.valid, true, result.errors.join("; "));
 });
 
-test("profile-beta validates independently", () => {
+test("profile-beta validates with a launch but carries keyring secrets", () => {
   const result = validateProfileDocument(load("profile-beta.json"));
   assert.equal(result.valid, true, result.errors.join("; "));
+  assert.equal(load("profile-beta.json").secrets.api_key.source, "keyring", "beta is the keyring fixture");
 });
 
 test("unknown field is rejected", () => {
@@ -294,6 +296,80 @@ test("fictive adapter answers without network", () => {
 test("fictive adapter refuses a model that is not a non-empty string", () => {
   for (const bad of [undefined, "", 123, {}, null]) {
     assert.throws(() => createAdapter({ model: bad }), /non-empty model string/, `model: ${JSON.stringify(bad)}`);
+  }
+});
+
+test("auth selection narrows to the pinned provider only", () => {
+  const authDocument = {
+    openai: { type: "api", key: "sk-other-provider-secret-123456" },
+    "tomoe-zen": { type: "api", key: "sk-selected-provider-12345678" },
+  };
+  const selected = selectAuthEntries(authDocument, "tomoe-zen");
+  assert.deepEqual(Object.keys(selected ?? {}), ["tomoe-zen"]);
+  assert.ok(!JSON.stringify(selected).includes("sk-other-provider-secret"), "credentials of other providers must not cross the boundary");
+  assert.equal(selectAuthEntries(authDocument, "missing-provider"), null);
+  assert.equal(selectAuthEntries(null, "tomoe-zen"), null);
+  assert.equal(selectAuthEntries("not-an-object", "tomoe-zen"), null);
+});
+
+test("stored credentials are never imported for an environment-referenced provider", () => {
+  const runtimeLaunch = { provider_id: "tomoe-zen", model_id: "m1", runtime: { npm: "@ai-sdk/openai-compatible", base_url_env: "U", api_key_env: "K" } };
+  assert.equal(shouldImportStoredAuth(runtimeLaunch), false, "with runtime references even a pre-existing auth entry for this provider must not be imported");
+  assert.equal(shouldImportStoredAuth({ provider_id: "tomoe-zen", model_id: "m1" }), true, "a stored provider without runtime references imports its own entry");
+  assert.equal(shouldImportStoredAuth(undefined), false, "no launch, no stored credentials");
+  assert.equal(shouldImportStoredAuth({ model_id: "m1" }), false, "no provider_id, no stored credentials");
+});
+
+test("session roots are verified physically before use", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "tomoe-roots-"));
+  try {
+    mkdirSync(join(sessionDir, "control"), { recursive: true });
+    mkdirSync(join(sessionDir, "workspace"), { recursive: true });
+    mkdirSync(join(sessionDir, "output"), { recursive: true });
+    assert.deepEqual(verifySessionRoots(sessionDir, { control: join(sessionDir, "control"), workspace: join(sessionDir, "workspace"), output: join(sessionDir, "output") }), [], "in-place roots must pass");
+    const stranger = mkdtempSync(join(tmpdir(), "tomoe-stranger-"));
+    rmSync(join(sessionDir, "output"), { recursive: true, force: true });
+    symlinkSync(stranger, join(sessionDir, "output"));
+    const violations = verifySessionRoots(sessionDir, { control: join(sessionDir, "control"), workspace: join(sessionDir, "workspace"), output: join(sessionDir, "output") });
+    assert.ok(violations.some((v) => v.startsWith("output")), "a redirected root must be refused at launch");
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
+test("workspace admission re-check refuses links, control files and runtime configs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tomoe-admission-"));
+  try {
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "note.md"), "x\n");
+    assert.deepEqual(findWorkspaceViolations(dir), [], "a clean workspace must pass");
+    symlinkSync("/etc/hostname", join(dir, "escape.md"));
+    writeFileSync(join(dir, "opencode.json"), "{}\n");
+    mkdirSync(join(dir, ".opencode"), { recursive: true });
+    writeFileSync(join(dir, "profile.json"), "{}\n");
+    const violations = findWorkspaceViolations(dir);
+    assert.ok(violations.some((v) => v.startsWith("symlink:")), "symlinks must be reported");
+    assert.ok(violations.some((v) => v.includes("opencode.json")), "root runtime config must be reported");
+    assert.ok(violations.some((v) => v.includes(".opencode/")), "the .opencode directory must be reported");
+    assert.ok(violations.some((v) => v.includes("profile.json")), "control files must be reported");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("nested executable configs are excluded and re-checked at any depth", () => {
+  assert.equal(isExcludedRuntimeConfig("sub/.opencode/opencode.json"), true, "a tracked nested .opencode config must be excluded from the copy");
+  assert.equal(isExcludedRuntimeConfig(".opencode/opencode.json"), true);
+  assert.equal(isExcludedRuntimeConfig("sub/regular.json"), false);
+
+  const workspace = mkdtempSync(join(tmpdir(), "tomoe-nested-"));
+  try {
+    mkdirSync(join(workspace, "sub", ".opencode"), { recursive: true });
+    writeFileSync(join(workspace, "sub", ".opencode", "opencode.json"), "{}");
+    const violations = findWorkspaceViolations(workspace);
+    assert.ok(violations.some((v) => v.includes("sub/.opencode")), "a nested .opencode directory must be a launch violation");
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
   }
 });
 
